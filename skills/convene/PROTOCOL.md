@@ -49,7 +49,7 @@ This protocol applies to all repositories and non-repository Q&A sessions. At st
 Convene v1 uses four user-postable kinds (`convene post --as <id> --kind <kind>`) plus automatic system events (`join`, `leave`, `close`):
 
 1. **`proposal`** (lead only): Opens a new round (`R`), superseding any previously open round.
-   - Modes: `--mode plan`, `code`, `answer`, or `mixed`.
+   - **Required `--mode`**: `code`, `plan`, `answer`, or `mixed`. Omitting `--mode` is an error.
    - **Self-contained**: Every proposal must stand on its own (context briefing for new/late peers, immutable target, changes or draft answer, verification performed, and open points). Late-joining peers catch up from the latest `final`, the current `proposal`, and its reviews, not full session history.
    - Prefer `--file <tmp-path> --rm-file` for multi-line messages containing code blocks or quotes (or `--file -` to read explicitly from stdin; `convene post` never reads stdin implicitly).
 2. **`review`** (peer only): Requires `--verdict approve|changes-requested|abstain`.
@@ -68,7 +68,7 @@ Convene v1 uses four user-postable kinds (`convene post --as <id> --kind <kind>`
 In `code` (or `mixed` / `plan`) mode inside a git repository:
 
 - **Freeze the working tree during an open round**: Once the lead posts a `proposal`, the lead must NOT modify files in its worktree until the round completes or is intentionally superseded by a new `proposal`.
-- **Immutable target per round**: `convene post --kind proposal` pins an immutable commit under `refs/convene/<room-id>/round-<R>`:
+- **Immutable target per round**: `convene post --kind proposal --mode <code|plan|mixed>` pins an immutable commit under `refs/convene/<room-id>/round-<R>`:
   - If the worktree is clean, the target is `HEAD`.
   - If the worktree is dirty (staged, unstaged, or untracked non-ignored files), `convene` snapshots the exact working tree into a commit using a temporary git index, without modifying the working tree, the real index, or `git stash list`.
   - The proposal header records `target_commit`, `target_ref`, `worktree`, `git_base` (defaults to the previous round's target commit, or the `HEAD` recorded when the session started, unless `--base` is passed), and `changed_files` across `git_base..target_commit`.
@@ -113,7 +113,7 @@ For non-trivial code work, open a `--mode plan` proposal before writing code. Fo
 - an order of magnitude for the diff;
 - what is verified fact vs what remains a hypothesis.
 
-Peers arbitrate point-by-point (`approved`, `amended` with the exact change, or `rejected` with a one-line reason) and may add their own numbered proposals held to the same evidence standard. No code changes before plan arbitration.
+Peers arbitrate point-by-point (`approved`, `amended` with the exact change, or `rejected` with a one-line reason) and may add their own numbered proposals held to the same evidence standard. No code changes before plan arbitration. In `plan` mode, an `approve` verdict accompanied by numbered amendments binds the lead to apply those amendments in the code round without opening another plan round; `changes-requested` means the plan must be revised and re-arbitrated before coding.
 
 ### Verify every claim by measurement
 - **Every lead claim is a hypothesis.** Verify it in the code, by reproduction, or by measurement before approving.

@@ -204,7 +204,7 @@ func runStart(args []string, deps Deps) error {
 			outf(deps.Stdout, "Waiting peers already joined: %s\n", strings.Join(ids, ", "))
 		}
 	}
-	outf(deps.Stdout, "Next: post a proposal with `convene post --as %s%s --kind proposal ...` then wait with `convene wait --as %s%s`.\n",
+	outf(deps.Stdout, "Next: post a proposal with `convene post --as %s%s --kind proposal --mode <code|plan|answer|mixed> ...` then wait with `convene wait --as %s%s`.\n",
 		res.Lead.ID, sel, res.Lead.ID, sel)
 	return nil
 }
@@ -247,6 +247,9 @@ func runJoin(args []string, deps Deps) error {
 	if cf.asJSON {
 		return writeJSON(deps.Stdout, res)
 	}
+	if res.ArchivedNotice != "" {
+		outf(deps.Stdout, "Notice: %s\n", res.ArchivedNotice)
+	}
 	sel := selectorFlags(cf, r.Loc)
 	outf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s%s to every convene command.\n",
 		res.Peer.ID, res.Meta.RoomID, res.Meta.Workspace, res.Peer.ID, sel)
@@ -284,7 +287,7 @@ func runPost(args []string, deps Deps) (int, error) {
 	fs.StringVar(&kind, "kind", "", "message kind: proposal, review, note, final")
 	fs.StringVar(&verdict, "verdict", "", "review verdict: approve, changes-requested, abstain")
 	fs.StringVar(&outcome, "outcome", "", "final outcome: consensus, override, timeout")
-	fs.StringVar(&mode, "mode", "", "proposal mode: code, plan, answer, mixed")
+	fs.StringVar(&mode, "mode", "", "proposal mode (required for proposal): code, plan, answer, mixed")
 	fs.StringVar(&baseRef, "base", "", "optional git base ref for code review diffs")
 	fs.StringVar(&to, "to", "", "optional recipient for note (peer id, lead, peers, all) to wake target")
 	fs.IntVar(&replyTo, "reply-to", 0, "optional message sequence number being replied to")

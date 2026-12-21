@@ -459,7 +459,15 @@ func evalPeer(
 		if upTo < meta.LastProposalSeq {
 			upTo = meta.LastProposalSeq
 		}
-		_, _ = r.MarkReviewing(peer.ID, meta.CurrentRound, upTo, now)
+		updatedPeer, markErr := r.MarkReviewing(peer.ID, meta.CurrentRound, upTo, now)
+		if markErr == nil {
+			for i := range peers {
+				if peers[i].ID == peer.ID {
+					peers[i] = updatedPeer
+					break
+				}
+			}
+		}
 		summary := room.ComputeRoundSummary(meta, peers, allMsgs)
 		return Result{
 			Event:      EventProposal,

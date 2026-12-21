@@ -3,6 +3,7 @@ package wait
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -426,5 +427,37 @@ func TestWaitDoesNotMissNoteWrittenBetweenSnapshotAndEvalEnd(t *testing.T) {
 	}
 	if len(res.Messages) == 0 || res.Messages[len(res.Messages)-1].Body != "concurrent targeted note" {
 		t.Fatalf("missing injected note in result: %+v", res.Messages)
+	}
+}
+
+func TestPeerWaitStatusReflectsReviewingAfterPickup(t *testing.T) {
+	r := newWaitTestRoom(t)
+	sRes, err := r.Start(room.StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(room.JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(room.PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModePlan, Body: "plan r1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(context.Background(), r, Options{
+		As:           p1.Peer.ID,
+		PollInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("wait failed: %v", err)
+	}
+	if res.Event != EventProposal {
+		t.Fatalf("expected EventProposal, got %+v", res)
+	}
+	if !strings.Contains(res.StatusLine, "reviewing="+p1.Peer.ID) {
+		t.Fatalf("expected StatusLine to show peer reviewing, got %q", res.StatusLine)
+	}
+	if strings.Contains(res.StatusLine, "not-picked-up="+p1.Peer.ID) {
+		t.Fatalf("StatusLine should not show peer as not-picked-up after delivery: %q", res.StatusLine)
 	}
 }

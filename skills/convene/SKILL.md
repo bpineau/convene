@@ -12,7 +12,7 @@ Read `PROTOCOL.md` in this skill directory in full before acting: it is the cont
 - **Lead** ("start convene", "invite peers", "get this reviewed via convene"):
   1. Run `convene start --model <your-model> [--effort <effort-if-known>] [--topic "<topic>"]`.
   2. Remember the printed identity line (`You are <id> (lead) in room <room>; pass --as <id> [-C <workspace>|--room <name>] to every convene command.`). Keep any `-C` or `--room` selector on every subsequent `convene` command.
-  3. Prepare your self-contained proposal (include prior conversation context on round 1) and post it with `convene post --as <id> --kind proposal [--mode plan|code|answer|mixed] [--base <ref>] --file <tmp-draft> --rm-file` (or `-m`). If your work was already committed before `convene start`, pass `--base <commit-before-work>` so peers see `git_base` and `changed_files`.
+  3. Prepare your self-contained proposal (include prior conversation context on round 1) and post it with `convene post --as <id> --kind proposal --mode <plan|code|answer|mixed> [--base <ref>] --file <tmp-draft> --rm-file` (or `-m`). `--mode` is required for every proposal. If your work was already committed before `convene start`, pass `--base <commit-before-work>` so peers see `git_base` and `changed_files`.
   4. Do NOT edit the working tree while a code round is open.
   5. Wait for peers with `convene wait --as <id>` (using your harness's wait method from `PROTOCOL.md`), printing only a 1-line status update while waiting.
   6. Incorporate substantive feedback into a new round (`proposal`), or once approved (or advance-approved for mechanical fixes), post `convene post --as <id> --kind final ...` and deliver the final validated answer to the human ending with the printed traceability line.

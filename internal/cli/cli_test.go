@@ -104,6 +104,15 @@ func TestCLIEndToEndWorkflowAndSupersededExitCode(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("close failed: %d %s %s", code, out, errOut)
 	}
+
+	// start after close archives the previous room and prints Notice: exactly once.
+	code, out, errOut = runCLI("start", "-C", ws, "--dir", roomDir, "--model", "claude-opus-4.6")
+	if code != 0 {
+		t.Fatalf("start after close failed: %d %s %s", code, out, errOut)
+	}
+	if got := strings.Count(out, "Notice: "); got != 1 {
+		t.Fatalf("expected exactly 1 Notice line on start after close, got %d:\n%s", got, out)
+	}
 }
 
 func TestPostDoesNotBlockOnOpenStdinAndSupportsDashFile(t *testing.T) {
@@ -344,13 +353,24 @@ func TestProposalWarnsWhenBaseEqualsTargetInCodeMode(t *testing.T) {
 		t.Fatalf("start: %s", e)
 	}
 
-	// Default mode (no --mode) resolves to code -> MUST warn when base == target!
-	code, out, errOut := runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "-m", "review c2")
+	// Missing --mode on proposal MUST fail and list all valid modes.
+	code, _, errOut := runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "-m", "missing mode")
+	if code == 0 {
+		t.Fatal("expected post proposal without --mode to fail")
+	}
+	for _, m := range []string{"code", "plan", "answer", "mixed"} {
+		if !strings.Contains(errOut, m) {
+			t.Fatalf("missing --mode error %q should list %q", errOut, m)
+		}
+	}
+
+	// Explicit --mode code -> MUST warn when base == target!
+	code, out, errOut := runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "--mode", "code", "-m", "review c2")
 	if code != 0 {
-		t.Fatalf("post default mode failed: %d %s %s", code, out, errOut)
+		t.Fatalf("post code mode failed: %d %s %s", code, out, errOut)
 	}
 	if !strings.Contains(out, "WARNING:") || !strings.Contains(out, "--base") {
-		t.Fatalf("expected --base warning for default code proposal when base==target, got:\n%s", out)
+		t.Fatalf("expected --base warning for code proposal when base==target, got:\n%s", out)
 	}
 
 	// Explicit --mode plan -> MUST NOT warn.
@@ -362,8 +382,8 @@ func TestProposalWarnsWhenBaseEqualsTargetInCodeMode(t *testing.T) {
 		t.Fatalf("plan proposal should not warn on base==target:\n%s", out)
 	}
 
-	// Explicit --base c1 -> MUST NOT warn and should show changed files on read.
-	code, out, errOut = runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "--base", c1, "-m", "review c2 with base")
+	// Explicit --base c1 with --mode code -> MUST NOT warn and should show changed files on read.
+	code, out, errOut = runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "--mode", "code", "--base", c1, "-m", "review c2 with base")
 	if code != 0 {
 		t.Fatalf("post with --base failed: %d %s %s", code, out, errOut)
 	}

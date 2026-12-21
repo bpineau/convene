@@ -272,11 +272,11 @@ type StartOpts struct {
 
 // StartResult is returned by Start.
 type StartResult struct {
-	Meta           Meta
-	Lead           Peer
-	ExistingPeers  []Peer
-	ArchivedNotice string
-	ClaimedWaiting bool
+	Meta           Meta   `json:"meta"`
+	Lead           Peer   `json:"lead"`
+	ExistingPeers  []Peer `json:"existing_peers,omitempty"`
+	ArchivedNotice string `json:"archived_notice,omitempty"`
+	ClaimedWaiting bool   `json:"claimed_waiting,omitempty"`
 }
 
 // Start initializes a new room (or claims lead in a waiting-for-lead room).
@@ -483,14 +483,16 @@ type JoinOpts struct {
 
 // JoinResult is returned by Join.
 type JoinResult struct {
-	Meta            Meta
-	Peer            Peer
-	CatchUpMessages []msg.Message
-	CreatedWaiting  bool
+	Meta            Meta          `json:"meta"`
+	Peer            Peer          `json:"peer"`
+	CatchUpMessages []msg.Message `json:"catch_up_messages,omitempty"`
+	ArchivedNotice  string        `json:"archived_notice,omitempty"`
+	CreatedWaiting  bool          `json:"created_waiting,omitempty"`
 }
 
-// Join registers a new peer in the room (creating a waiting-for-lead room if none exists).
-// Refuses to silently attach to a closed or abandoned room.
+// Join registers a new peer in the room (archiving any previously closed room
+// and creating a waiting-for-lead room if needed). Refuses to silently attach
+// to an abandoned room.
 func (r *Room) Join(opts JoinOpts) (JoinResult, error) {
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -510,12 +512,34 @@ func (r *Room) Join(opts JoinOpts) (JoinResult, error) {
 	defer lock.Release()
 
 	var res JoinResult
+	needFreshWaiting := false
 	meta, err := r.readMetaUnlocked()
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return JoinResult{}, err
 		}
-		// No room yet: create in waiting-for-lead state.
+		needFreshWaiting = true
+	} else {
+		switch {
+		case meta.Status == StatusClosed:
+			archPath, err := r.archiveUnlocked(meta, now)
+			if err != nil {
+				return JoinResult{}, err
+			}
+			res.ArchivedNotice = fmt.Sprintf("archived previous closed room to %s", archPath)
+			needFreshWaiting = true
+		case meta.IsAbandoned(now, abandonAfter) && !opts.RejoinAbandoned:
+			inactive := now.Sub(meta.LastActivityAt).Truncate(time.Minute)
+			return JoinResult{}, fmt.Errorf("%w: room %s has been inactive for %s (lead: %s, round %d, last activity: %s); ask the lead to run `convene start` to archive it, pass `--rejoin-abandoned` to resume, or use `--room <name>`",
+				ErrRoomAbandoned, meta.RoomID, inactive, emptyDash(meta.LeadID), meta.CurrentRound, meta.LastActivityAt.Format(time.RFC3339))
+		default:
+			if err := r.ensureSubdirsUnlocked(); err != nil {
+				return JoinResult{}, err
+			}
+		}
+	}
+
+	if needFreshWaiting {
 		if err := r.ensureSubdirsUnlocked(); err != nil {
 			return JoinResult{}, err
 		}
@@ -537,19 +561,6 @@ func (r *Room) Join(opts JoinOpts) (JoinResult, error) {
 			LastActivityAt: now,
 		}
 		res.CreatedWaiting = true
-	} else {
-		if meta.Status == StatusClosed {
-			return JoinResult{}, fmt.Errorf("%w: room %s was closed at %s; ask the lead to run `convene start` or use `--room <name>`",
-				ErrRoomClosed, meta.RoomID, meta.ClosedAt.Format(time.RFC3339))
-		}
-		if meta.IsAbandoned(now, abandonAfter) && !opts.RejoinAbandoned {
-			inactive := now.Sub(meta.LastActivityAt).Truncate(time.Minute)
-			return JoinResult{}, fmt.Errorf("%w: room %s has been inactive for %s (lead: %s, round %d, last activity: %s); ask the lead to run `convene start` to archive it, pass `--rejoin-abandoned` to resume, or use `--room <name>`",
-				ErrRoomAbandoned, meta.RoomID, inactive, emptyDash(meta.LeadID), meta.CurrentRound, meta.LastActivityAt.Format(time.RFC3339))
-		}
-		if err := r.ensureSubdirsUnlocked(); err != nil {
-			return JoinResult{}, err
-		}
 	}
 
 	existingPeers, err := r.readPeersUnlocked()
@@ -733,7 +744,10 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 
 	switch opts.Kind {
 	case msg.KindProposal:
-		if opts.Mode != "" && !msg.ValidMode(opts.Mode) {
+		if opts.Mode == "" {
+			return PostResult{}, fmt.Errorf("proposal requires --mode (allowed: code, plan, answer, mixed)")
+		}
+		if !msg.ValidMode(opts.Mode) {
 			return PostResult{}, fmt.Errorf("invalid mode %q (allowed: code, plan, answer, mixed)", opts.Mode)
 		}
 		newRound := meta.CurrentRound + 1
@@ -764,11 +778,6 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 			m.GitDirty = &dirty
 			m.ChangedFiles = snap.ChangedFiles
 			meta.LastTargetCommit = snap.TargetCommit
-			if mode == "" {
-				mode = msg.ModeCode
-			}
-		} else if mode == "" {
-			mode = msg.ModeAnswer
 		}
 		m.Mode = mode
 		if (m.Mode == msg.ModeCode || m.Mode == msg.ModeMixed) && m.TargetCommit != "" && m.GitBase == m.TargetCommit {

@@ -320,7 +320,7 @@ func TestProposalDefaultBaseTracksCommittedChanges(t *testing.T) {
 	runCmd(t, repo, "git", "commit", "-m", "c2")
 	c2 := runCmdOut(t, repo, "git", "rev-parse", "HEAD")
 
-	p1, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Body: "committed changes r1"})
+	p1, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeCode, Body: "committed changes r1"})
 	if err != nil {
 		t.Fatalf("Post r1: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestProposalDefaultBaseTracksCommittedChanges(t *testing.T) {
 	runCmd(t, repo, "git", "commit", "-m", "c3")
 	c3 := runCmdOut(t, repo, "git", "rev-parse", "HEAD")
 
-	p2, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Body: "committed changes r2"})
+	p2, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeCode, Body: "committed changes r2"})
 	if err != nil {
 		t.Fatalf("Post r2: %v", err)
 	}
@@ -432,6 +432,63 @@ func TestLeadLeaveAllowsNewLeadWithoutForce(t *testing.T) {
 	}
 	if len(s2.ExistingPeers) != 1 || s2.ExistingPeers[0].ID != p1.Peer.ID {
 		t.Fatalf("expected existing peer %s preserved, got %+v", p1.Peer.ID, s2.ExistingPeers)
+	}
+}
+
+func TestProposalRequiresMode(t *testing.T) {
+	r := newTestRoom(t)
+	sRes, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Body: "missing mode"})
+	if err == nil {
+		t.Fatal("expected error when posting proposal without Mode")
+	}
+	for _, want := range []string{"code", "plan", "answer", "mixed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing mode %q", err.Error(), want)
+		}
+	}
+}
+
+func TestJoinArchivesClosedRoomThenStartClaimsPeer(t *testing.T) {
+	r := newTestRoom(t)
+
+	// 1. Start and close an initial session.
+	s1, err := r.Start(StartOpts{Model: "claude", Topic: "old session"})
+	if err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+	if _, err := r.Close(s1.Lead.ID, "done", false, nil); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 2. Peer joins before the next lead starts: must archive the closed room and create waiting-for-lead.
+	jRes, err := r.Join(JoinOpts{Model: "codex", Focus: "next review"})
+	if err != nil {
+		t.Fatalf("Join after close failed: %v", err)
+	}
+	if !jRes.CreatedWaiting || jRes.Meta.Status != StatusWaitingForLead {
+		t.Fatalf("expected fresh waiting-for-lead room, got CreatedWaiting=%v status=%q", jRes.CreatedWaiting, jRes.Meta.Status)
+	}
+	if jRes.ArchivedNotice == "" {
+		t.Fatalf("expected ArchivedNotice after archiving closed room")
+	}
+	if len(jRes.CatchUpMessages) != 0 {
+		t.Fatalf("expected empty catch-up on fresh room after archive, got %d messages", len(jRes.CatchUpMessages))
+	}
+
+	// 3. New lead runs Start: must claim the waiting-for-lead room and see the peer!
+	s2, err := r.Start(StartOpts{Model: "gemini", Topic: "new session"})
+	if err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	if !s2.ClaimedWaiting {
+		t.Fatalf("expected second Start to claim waiting room")
+	}
+	if len(s2.ExistingPeers) != 1 || s2.ExistingPeers[0].ID != jRes.Peer.ID {
+		t.Fatalf("expected waiting peer %s visible to new lead, got %+v", jRes.Peer.ID, s2.ExistingPeers)
 	}
 }
 

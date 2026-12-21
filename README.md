@@ -10,7 +10,7 @@ When you already have multiple AI agent terminals open (Claude Code, Codex CLI, 
 
 - **Multi-peer and dynamic**: 1 `lead` + any number of `peers` (same vendor or mixed vendors). Peers can join before round 1, mid-round, or between turns, and leave cleanly at any time.
 - **Code review AND audited Q&A**: Works for plan arbitration, code diffs, and direct human Q&A where you want every claim verified.
-- **Immutable targets per round**: In code mode, `convene post --kind proposal` pins an immutable git commit under `refs/convene/` (even for dirty working trees with untracked files, without touching your working tree, index, or `git stash list`). Peers build, test, and compare old vs new in their own temporary git worktrees.
+- **Immutable targets per round**: In `code` (or `plan`/`mixed`) mode, `convene post --kind proposal --mode code` pins an immutable git commit under `refs/convene/` (even for dirty working trees with untracked files, without touching your working tree, index, or `git stash list`). Peers build, test, and compare old vs new in their own temporary git worktrees.
 - **Sub-second delivery, zero token burn while waiting**: Atomic `.tmp` + `rename` publishing under `flock`. Waiting happens in the Go binary (~200ms poll interval using O(1) lock-free `stat` change detection + incremental message caching, 0 LLM tokens while asleep).
 - **Two-stage deadlines**: Short pickup timeout (`3m` default) for absent peers vs generous review timeout (`15m` default) automatically armed the moment a peer picks up a proposal.
 - **Sticky across turns without runaway cost**: Stays active across follow-up prompts until closed, while trivial turns ("ok, commit", acknowledgments, "no review") post a silent `note` that does not wake sleeping peers.
@@ -81,7 +81,7 @@ All commands accept `-C/--workspace <dir>`, `--room <name>`, `--dir <path>`, and
 
 ### Message kinds
 
-- **`proposal`** (lead): Opens round `R` (superseding any earlier open round) and pins an immutable git target (`commit` or working-tree `snapshot`) under `refs/convene/<room>/round-<R>`.
+- **`proposal`** (lead): Requires `--mode <code|plan|answer|mixed>`. Opens round `R` (superseding any earlier open round) and, outside `answer` mode, pins an immutable git target (`commit` or working-tree `snapshot`) under `refs/convene/<room>/round-<R>`.
 - **`review`** (peer): Requires `--verdict approve|changes-requested|abstain`. Reviews targeting a superseded round are rejected with exit code `2` and the new proposal printed.
 - **`note`** (lead, peer, `human`): Clarification, question, or human steering note. Adding `--to <id|lead|peers|all>` wakes the target; omitting `--to` logs a silent sync note without waking anyone.
 - **`final`** (lead): Closes round `R` (`--outcome consensus|override|timeout`) and prints the one-line traceability footer for the human response.
