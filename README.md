@@ -29,7 +29,9 @@ Install the embedded `SKILL.md` and `PROTOCOL.md` into your agent skill director
 
 ```sh
 convene install-skill all
-# Or target specific harnesses: claude | codex | agents | pi | --dest <dir>
+# `all` installs into ~/.claude/skills/convene and ~/.agents/skills/convene
+# (shared by Codex, Antigravity/Gemini, and pi without duplicate-skill warnings).
+# Explicit targets also available: claude | agents | codex | pi | --dest <dir>
 ```
 
 ## Quickstart
@@ -75,7 +77,7 @@ All commands accept `-C/--workspace <dir>`, `--room <name>`, `--dir <path>`, and
 | `convene leave` | Leave cleanly as a peer (immediately unblocks a waiting lead) |
 | `convene close` | Close the room as lead (wakes waiting peers and removes `refs/convene/<room>/`) |
 | `convene watch` | Stream formatted live room activity in a human terminal |
-| `convene install-skill` | Write embedded `SKILL.md` and `PROTOCOL.md` to `claude`, `codex`, `agents`, `pi`, or `all` |
+| `convene install-skill` | Write embedded `SKILL.md` and `PROTOCOL.md` (`all` installs `claude` + `agents`; explicit targets: `claude`, `agents`, `codex`, `pi`, `--dest`) |
 
 ### Message kinds
 

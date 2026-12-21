@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,5 +161,54 @@ func TestPostDoesNotBlockOnOpenStdinAndSupportsDashFile(t *testing.T) {
 	code, _, e = runCLI(nil, "read", "-C", ws, "--dir", roomDir, "--as", "../room")
 	if code == 0 || !strings.Contains(e, "invalid participant ID") {
 		t.Fatalf("expected invalid participant ID on read, got code=%d err=%q", code, e)
+	}
+}
+
+func TestInstallSkillAllAvoidsDuplicatesAndKeepsExplicitTargets(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	sfs := fstest.MapFS{
+		"SKILL.md":    &fstest.MapFile{Data: []byte("# Skill\n")},
+		"PROTOCOL.md": &fstest.MapFile{Data: []byte("# Protocol\n")},
+	}
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			SkillFS: sfs,
+			Stdin:   strings.NewReader(""),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, errOut := runCLI("install-skill", "all"); code != 0 {
+		t.Fatalf("install-skill all failed: %d %s", code, errOut)
+	}
+	for _, wantDir := range []string{
+		filepath.Join(fakeHome, ".claude", "skills", "convene"),
+		filepath.Join(fakeHome, ".agents", "skills", "convene"),
+	} {
+		if _, err := os.Stat(filepath.Join(wantDir, "SKILL.md")); err != nil {
+			t.Fatalf("expected SKILL.md in %s: %v", wantDir, err)
+		}
+	}
+	for _, unwantedDir := range []string{
+		filepath.Join(fakeHome, ".codex", "skills", "convene"),
+		filepath.Join(fakeHome, ".pi", "agent", "skills", "convene"),
+	} {
+		if _, err := os.Stat(unwantedDir); !os.IsNotExist(err) {
+			t.Fatalf("install-skill all should not create %s (avoids duplicate discovery)", unwantedDir)
+		}
+	}
+
+	// Explicit codex target still installs to ~/.codex/skills/convene.
+	if code, _, errOut := runCLI("install-skill", "codex"); code != 0 {
+		t.Fatalf("install-skill codex failed: %d %s", code, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(fakeHome, ".codex", "skills", "convene", "SKILL.md")); err != nil {
+		t.Fatalf("expected explicit codex install: %v", err)
 	}
 }

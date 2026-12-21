@@ -790,7 +790,10 @@ func runInstallSkill(args []string, deps Deps) error {
 			"pi":     filepath.Join(home, ".pi", "agent", "skills", "convene"),
 		}
 		if arg == "all" {
-			targets = []string{targetMap["claude"], targetMap["codex"], targetMap["agents"], targetMap["pi"]}
+			// Codex, Antigravity/Gemini, and pi all discover ~/.agents/skills;
+			// installing claude + agents avoids duplicate-skill warnings.
+			// Keep codex and pi as explicit targets for setups that do not scan ~/.agents/skills.
+			targets = []string{targetMap["claude"], targetMap["agents"]}
 		} else if p, ok := targetMap[arg]; ok {
 			targets = []string{p}
 		} else {
