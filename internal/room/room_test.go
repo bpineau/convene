@@ -284,6 +284,168 @@ func TestConcurrentJoinAndPostRaceFree(t *testing.T) {
 	}
 }
 
+func TestProposalDefaultBaseTracksCommittedChanges(t *testing.T) {
+	t.Setenv("CONVENE_DIR", t.TempDir())
+	repo := t.TempDir()
+	runCmd(t, repo, "git", "init")
+	runCmd(t, repo, "git", "config", "user.name", "Test")
+	runCmd(t, repo, "git", "config", "user.email", "test@local")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, repo, "git", "add", "-A")
+	runCmd(t, repo, "git", "commit", "-m", "c1")
+	c1 := runCmdOut(t, repo, "git", "rev-parse", "HEAD")
+
+	r, err := Resolve(LocateOpts{Workspace: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sRes, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sRes.Meta.StartHead != c1 {
+		t.Fatalf("StartHead = %q, want %q", sRes.Meta.StartHead, c1)
+	}
+
+	// Lead commits changes BEFORE posting round 1 without --base.
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("new\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, repo, "git", "add", "-A")
+	runCmd(t, repo, "git", "commit", "-m", "c2")
+	c2 := runCmdOut(t, repo, "git", "rev-parse", "HEAD")
+
+	p1, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Body: "committed changes r1"})
+	if err != nil {
+		t.Fatalf("Post r1: %v", err)
+	}
+	if p1.Message.GitBase != c1 {
+		t.Fatalf("r1 GitBase = %q, want StartHead %q", p1.Message.GitBase, c1)
+	}
+	if p1.Message.TargetCommit != c2 {
+		t.Fatalf("r1 TargetCommit = %q, want %q", p1.Message.TargetCommit, c2)
+	}
+	if strings.Join(p1.Message.ChangedFiles, ",") != "a.txt,b.txt" {
+		t.Fatalf("r1 ChangedFiles = %v, want [a.txt b.txt]", p1.Message.ChangedFiles)
+	}
+
+	// Lead commits another change for round 2 without --base -> default base is r1's target (c2).
+	if err := os.WriteFile(filepath.Join(repo, "c.txt"), []byte("r2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, repo, "git", "add", "-A")
+	runCmd(t, repo, "git", "commit", "-m", "c3")
+	c3 := runCmdOut(t, repo, "git", "rev-parse", "HEAD")
+
+	p2, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Body: "committed changes r2"})
+	if err != nil {
+		t.Fatalf("Post r2: %v", err)
+	}
+	if p2.Message.GitBase != c2 {
+		t.Fatalf("r2 GitBase = %q, want previous target %q", p2.Message.GitBase, c2)
+	}
+	if p2.Message.TargetCommit != c3 {
+		t.Fatalf("r2 TargetCommit = %q, want %q", p2.Message.TargetCommit, c3)
+	}
+	if strings.Join(p2.Message.ChangedFiles, ",") != "c.txt" {
+		t.Fatalf("r2 ChangedFiles = %v, want [c.txt]", p2.Message.ChangedFiles)
+	}
+}
+
+func TestRejectInvalidParticipantID(t *testing.T) {
+	r := newTestRoom(t)
+	if _, err := r.Start(StartOpts{Model: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	badIDs := []string{"../room", "foo/bar", ".hidden", "UPPER", "-lead", "lead-", "a b"}
+	for _, id := range badIDs {
+		if _, err := r.Post(PostOpts{As: id, Kind: msg.KindNote, Body: "x"}); !errors.Is(err, ErrInvalidID) {
+			t.Errorf("Post(As=%q) err = %v, want ErrInvalidID", id, err)
+		}
+		if _, err := r.Leave(id, "", nil); !errors.Is(err, ErrInvalidID) {
+			t.Errorf("Leave(%q) err = %v, want ErrInvalidID", id, err)
+		}
+		if _, err := r.Close(id, "", false, nil); !errors.Is(err, ErrInvalidID) {
+			t.Errorf("Close(%q) err = %v, want ErrInvalidID", id, err)
+		}
+	}
+}
+
+func TestReviewAfterFinalSuggestsNoteToLead(t *testing.T) {
+	r := newTestRoom(t)
+	sRes, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(PostOpts{As: p1.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictApprove, Round: 1, Body: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindFinal, Body: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Post(PostOpts{As: p1.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictChangesRequested, Body: "late thought"})
+	if err == nil || !strings.Contains(err.Error(), "note --to lead") {
+		t.Fatalf("expected error suggesting note --to lead, got %v", err)
+	}
+}
+
+func TestLeadLeaveAllowsNewLeadWithoutForce(t *testing.T) {
+	r := newTestRoom(t)
+	s1, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Leave(s1.Lead.ID, "handing off", nil); err != nil {
+		t.Fatalf("lead Leave: %v", err)
+	}
+	meta, _, _, err := r.SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != StatusWaitingForLead || meta.LeadID != "" {
+		t.Fatalf("after lead leave: status=%q lead_id=%q, want waiting-for-lead and empty", meta.Status, meta.LeadID)
+	}
+
+	// A new lead can claim the room without --force and keeps existing active peers.
+	s2, err := r.Start(StartOpts{Model: "gemini"})
+	if err != nil {
+		t.Fatalf("new lead Start without --force failed: %v", err)
+	}
+	if !s2.ClaimedWaiting {
+		t.Fatalf("expected new lead to claim waiting room")
+	}
+	if len(s2.ExistingPeers) != 1 || s2.ExistingPeers[0].ID != p1.Peer.ID {
+		t.Fatalf("expected existing peer %s preserved, got %+v", p1.Peer.ID, s2.ExistingPeers)
+	}
+}
+
+func runCmdOut(t *testing.T, dir, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func newTestRoom(t *testing.T) *Room {
 	t.Helper()
 	r, err := Resolve(LocateOpts{

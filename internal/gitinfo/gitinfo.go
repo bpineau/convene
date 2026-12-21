@@ -86,6 +86,20 @@ func deriveRepoName(commonDir, wtRoot string) string {
 	return filepath.Base(wtRoot)
 }
 
+// HeadCommit returns the current HEAD commit SHA for dir, or empty string if
+// dir is not a git repo or HEAD is unborn.
+func HeadCommit(dir string) string {
+	info, err := Inspect(dir)
+	if err != nil || !info.IsRepo {
+		return ""
+	}
+	out, err := runGit(info.WorktreeRoot, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // CaptureSnapshot pins an immutable commit representing the exact current
 // state of the worktree (HEAD if clean; otherwise a snapshot commit created
 // with a temporary index so the working tree, real index, and stash list are
@@ -154,9 +168,10 @@ func CaptureSnapshot(worktreeDir, roomID string, round int, baseRef string) (Sna
 	}
 	snap.TargetRef = refName
 
-	// If clean and caller provided a base ref, collect files changed between base and HEAD.
-	if !snap.Dirty && snap.Base != "" && snap.Head != "" && snap.Base != snap.Head {
-		if diffOut, err := runGit(wt, nil, "diff", "--name-only", snap.Base+".."+snap.Head); err == nil {
+	// Compute the full list of files changed between base and target commit (covers
+	// both committed commits since base and any dirty/untracked snapshot edits).
+	if snap.Base != "" && snap.TargetCommit != "" && snap.Base != snap.TargetCommit {
+		if diffOut, err := runGit(wt, nil, "diff", "--name-only", snap.Base+".."+snap.TargetCommit); err == nil {
 			var diffFiles []string
 			for _, line := range strings.Split(strings.TrimSpace(diffOut), "\n") {
 				line = strings.TrimSpace(line)

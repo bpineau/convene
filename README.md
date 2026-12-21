@@ -11,7 +11,7 @@ When you already have multiple AI agent terminals open (Claude Code, Codex CLI, 
 - **Multi-peer and dynamic**: 1 `lead` + any number of `peers` (same vendor or mixed vendors). Peers can join before round 1, mid-round, or between turns, and leave cleanly at any time.
 - **Code review AND audited Q&A**: Works for plan arbitration, code diffs, and direct human Q&A where you want every claim verified.
 - **Immutable targets per round**: In code mode, `convene post --kind proposal` pins an immutable git commit under `refs/convene/` (even for dirty working trees with untracked files, without touching your working tree, index, or `git stash list`). Peers build, test, and compare old vs new in their own temporary git worktrees.
-- **Sub-second delivery, zero token burn while waiting**: Atomic `.tmp` + `rename` publishing under `flock`. Waiting happens in the Go binary (~200ms latency, ~0% CPU, 0 LLM tokens while asleep).
+- **Sub-second delivery, zero token burn while waiting**: Atomic `.tmp` + `rename` publishing under `flock`. Waiting happens in the Go binary (~200ms poll interval using O(1) lock-free `stat` change detection + incremental message caching, 0 LLM tokens while asleep).
 - **Two-stage deadlines**: Short pickup timeout (`3m` default) for absent peers vs generous review timeout (`15m` default) automatically armed the moment a peer picks up a proposal.
 - **Sticky across turns without runaway cost**: Stays active across follow-up prompts until closed, while trivial turns ("ok, commit", acknowledgments, "no review") post a silent `note` that does not wake sleeping peers.
 - **Zero repo pollution, sandbox-friendly**: Rooms live in `/tmp/convene-<uid>/rooms/<room-id>/` (mode `0700`, keyed on `git rev-parse --git-common-dir` so worktrees share a room). No `scratch/` folder or `.gitignore` edits required.
@@ -92,7 +92,7 @@ Default `/tmp/convene-<uid>` writability:
 - **Claude Code (`2.1.353`)**: `/tmp` (`/private/tmp`) is writable under macOS Seatbelt sandbox; on restrictive Linux Bubblewrap setups, set `CONVENE_DIR` to a shared writable path.
 - **Gemini CLI / `pi`**: Upstream macOS Seatbelt (`permissive-open`) allows `/tmp`; `pi` runs unsandboxed by default.
 
-See [skills/convene/PROTOCOL.md](skills/convene/PROTOCOL.md) for the complete harness wait matrix (including Claude Code's 10m `timeout` cap on `run_in_background`, Codex's waiter-subagent vs foreground fallback, and interruption recovery) and [docs/MANUAL_TEST_RECIPE.md](docs/MANUAL_TEST_RECIPE.md) for the end-to-end multi-harness verification recipe.
+See [skills/convene/PROTOCOL.md](skills/convene/PROTOCOL.md) for the complete harness wait matrix (Claude Code `run_in_background` with `--max-wait 0`, Antigravity async `run_command`, Codex waiter-subagent vs foreground fallback, Gemini CLI, and `pi`) and [docs/MANUAL_TEST_RECIPE.md](docs/MANUAL_TEST_RECIPE.md) for the end-to-end multi-harness verification recipe.
 
 ## Security & Trust Boundary
 

@@ -37,7 +37,25 @@ var (
 	ErrRoomAbandoned = errors.New("room is abandoned")
 	ErrRoomClosed    = errors.New("room is closed")
 	ErrPeerNotFound  = errors.New("participant not found")
+	ErrInvalidID     = errors.New("invalid participant ID")
 )
+
+// IsValidID reports whether id matches the safe slug charset [a-z0-9][a-z0-9-]* (max 128 chars).
+func IsValidID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	if id[0] == '-' || id[len(id)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // SupersededError is returned when a peer attempts to post a review against an outdated round.
 type SupersededError struct {
@@ -69,24 +87,26 @@ type Location struct {
 
 // Meta is persisted in room.json.
 type Meta struct {
-	RoomID          string        `json:"room_id"`
-	Workspace       string        `json:"workspace"`
-	GitCommonDir    string        `json:"git_common_dir,omitempty"`
-	Topic           string        `json:"topic,omitempty"`
-	Status          string        `json:"status"`
-	LeadID          string        `json:"lead_id,omitempty"`
-	CurrentRound    int           `json:"current_round"`
-	RoundOpen       bool          `json:"round_open"`
-	RoundStartedAt  time.Time     `json:"round_started_at,omitempty"`
-	LastProposalSeq int           `json:"last_proposal_seq,omitempty"`
-	LastFinalSeq    int           `json:"last_final_seq,omitempty"`
-	NextSeq         int           `json:"next_seq"`
-	PickupTimeout   time.Duration `json:"pickup_timeout"`
-	ReviewTimeout   time.Duration `json:"review_timeout"`
-	MaxRounds       int           `json:"max_rounds"`
-	CreatedAt       time.Time     `json:"created_at"`
-	LastActivityAt  time.Time     `json:"last_activity_at"`
-	ClosedAt        time.Time     `json:"closed_at,omitempty"`
+	RoomID           string        `json:"room_id"`
+	Workspace        string        `json:"workspace"`
+	GitCommonDir     string        `json:"git_common_dir,omitempty"`
+	StartHead        string        `json:"start_head,omitempty"`
+	LastTargetCommit string        `json:"last_target_commit,omitempty"`
+	Topic            string        `json:"topic,omitempty"`
+	Status           string        `json:"status"`
+	LeadID           string        `json:"lead_id,omitempty"`
+	CurrentRound     int           `json:"current_round"`
+	RoundOpen        bool          `json:"round_open"`
+	RoundStartedAt   time.Time     `json:"round_started_at,omitempty"`
+	LastProposalSeq  int           `json:"last_proposal_seq,omitempty"`
+	LastFinalSeq     int           `json:"last_final_seq,omitempty"`
+	NextSeq          int           `json:"next_seq"`
+	PickupTimeout    time.Duration `json:"pickup_timeout"`
+	ReviewTimeout    time.Duration `json:"review_timeout"`
+	MaxRounds        int           `json:"max_rounds"`
+	CreatedAt        time.Time     `json:"created_at"`
+	LastActivityAt   time.Time     `json:"last_activity_at"`
+	ClosedAt         time.Time     `json:"closed_at,omitempty"`
 }
 
 // IsAbandoned reports whether an unclosed room has been inactive longer than threshold.
@@ -336,6 +356,9 @@ func (r *Room) Start(opts StartOpts) (StartResult, error) {
 			}
 			existing.Status = StatusActive
 			existing.LeadID = leadID
+			if existing.StartHead == "" && r.Loc.IsGitRepo {
+				existing.StartHead = gitinfo.HeadCommit(r.Loc.Workspace)
+			}
 			if opts.Topic != "" {
 				existing.Topic = opts.Topic
 			}
@@ -390,10 +413,15 @@ func (r *Room) Start(opts StartOpts) (StartResult, error) {
 	}
 
 	leadID := allocateID(nil, opts.Agent, opts.Model, opts.Effort)
+	startHead := ""
+	if r.Loc.IsGitRepo {
+		startHead = gitinfo.HeadCommit(r.Loc.Workspace)
+	}
 	meta := Meta{
 		RoomID:         r.Loc.RoomID,
 		Workspace:      r.Loc.Workspace,
 		GitCommonDir:   r.Loc.GitCommonDir,
+		StartHead:      startHead,
 		Topic:          opts.Topic,
 		Status:         StatusActive,
 		LeadID:         leadID,
@@ -491,10 +519,15 @@ func (r *Room) Join(opts JoinOpts) (JoinResult, error) {
 		if err := r.ensureSubdirsUnlocked(); err != nil {
 			return JoinResult{}, err
 		}
+		startHead := ""
+		if r.Loc.IsGitRepo {
+			startHead = gitinfo.HeadCommit(r.Loc.Workspace)
+		}
 		meta = Meta{
 			RoomID:         r.Loc.RoomID,
 			Workspace:      r.Loc.Workspace,
 			GitCommonDir:   r.Loc.GitCommonDir,
+			StartHead:      startHead,
 			Status:         StatusWaitingForLead,
 			NextSeq:        1,
 			PickupTimeout:  DefaultPickupTimeout,
@@ -625,6 +658,9 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 	if opts.As == "" {
 		return PostResult{}, fmt.Errorf("--as <id> is required")
 	}
+	if !IsValidID(opts.As) {
+		return PostResult{}, fmt.Errorf("%w: %q (must match [a-z0-9][a-z0-9-]*)", ErrInvalidID, opts.As)
+	}
 
 	lock, err := acquireLock(r.Loc.RoomDir)
 	if err != nil {
@@ -703,7 +739,15 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 
 		mode := opts.Mode
 		if mode != msg.ModeAnswer && r.Loc.IsGitRepo {
-			snap, snapErr := gitinfo.CaptureSnapshot(r.Loc.Workspace, meta.RoomID, newRound, opts.BaseRef)
+			baseRef := opts.BaseRef
+			if baseRef == "" {
+				if meta.LastTargetCommit != "" {
+					baseRef = meta.LastTargetCommit
+				} else if meta.StartHead != "" {
+					baseRef = meta.StartHead
+				}
+			}
+			snap, snapErr := gitinfo.CaptureSnapshot(r.Loc.Workspace, meta.RoomID, newRound, baseRef)
 			if snapErr != nil {
 				return PostResult{}, fmt.Errorf("capture git snapshot: %w", snapErr)
 			}
@@ -717,6 +761,7 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 			dirty := snap.Dirty
 			m.GitDirty = &dirty
 			m.ChangedFiles = snap.ChangedFiles
+			meta.LastTargetCommit = snap.TargetCommit
 			if mode == "" {
 				mode = msg.ModeCode
 			}
@@ -745,7 +790,12 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 
 	case msg.KindReview:
 		if !meta.RoundOpen || meta.CurrentRound == 0 {
-			return PostResult{}, fmt.Errorf("no open proposal round to review (current round: %d, open: %v)", meta.CurrentRound, meta.RoundOpen)
+			if meta.CurrentRound > 0 {
+				return PostResult{}, fmt.Errorf("round %d is already closed (final posted); review was not saved - repost your feedback with `convene post --as %s --kind note --to lead -m \"...\"`",
+					meta.CurrentRound, sender.ID)
+			}
+			return PostResult{}, fmt.Errorf("no open proposal round yet; wait for the lead or send a note with `convene post --as %s --kind note --to lead -m \"...\"`",
+				sender.ID)
 		}
 		// Check for superseded round!
 		attempted := opts.Round
@@ -910,7 +960,12 @@ func (r *Room) handleSupersededReviewUnlocked(meta Meta, peer *Peer, attempted i
 }
 
 // Leave marks a participant as having left the room and posts a leave event.
+// If the lead leaves, LeadID is cleared and the room returns to waiting-for-lead
+// so a new lead can claim it without --force or archiving active peers.
 func (r *Room) Leave(peerID, reason string, nowFn func() time.Time) (msg.Message, error) {
+	if !IsValidID(peerID) {
+		return msg.Message{}, fmt.Errorf("%w: %q", ErrInvalidID, peerID)
+	}
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
@@ -966,6 +1021,14 @@ func (r *Room) Leave(peerID, reason string, nowFn func() time.Time) (msg.Message
 	peer.LastAction = "left room"
 	meta.LastActivityAt = now
 
+	if peer.Role == msg.RoleLead && meta.LeadID == peer.ID {
+		meta.LeadID = ""
+		meta.RoundOpen = false
+		if meta.Status == StatusActive {
+			meta.Status = StatusWaitingForLead
+		}
+	}
+
 	if err := r.writePeerUnlocked(peer); err != nil {
 		return msg.Message{}, err
 	}
@@ -977,6 +1040,9 @@ func (r *Room) Leave(peerID, reason string, nowFn func() time.Time) (msg.Message
 
 // Close closes the room (lead only unless force is true), wakes all peers, and cleans up refs/convene/.
 func (r *Room) Close(callerID, summary string, force bool, nowFn func() time.Time) (msg.Message, error) {
+	if callerID != "" && !IsValidID(callerID) {
+		return msg.Message{}, fmt.Errorf("%w: %q", ErrInvalidID, callerID)
+	}
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
@@ -1066,8 +1132,20 @@ func (r *Room) Close(callerID, summary string, force bool, nowFn func() time.Tim
 	return closeMsg, nil
 }
 
+// Fingerprint returns a cheap, lock-free stat signature covering room.json, peers/,
+// and messages/ so waiters skip acquiring locks and parsing files when nothing changed.
+func (r *Room) Fingerprint() string {
+	return statFingerprint(r.metaPath()) + "|" + statFingerprint(r.peersDir()) + "|" + statFingerprint(r.messagesDir())
+}
+
 // SnapshotState reads room metadata, peers, and messages consistently under the room lock.
 func (r *Room) SnapshotState() (Meta, []Peer, []msg.Message, error) {
+	return r.SnapshotStateCached(nil)
+}
+
+// SnapshotStateCached reads room state under the room lock, reusing already-parsed
+// immutable messages from cache (keyed by filename).
+func (r *Room) SnapshotStateCached(cache map[string]msg.Message) (Meta, []Peer, []msg.Message, error) {
 	lock, err := acquireLock(r.Loc.RoomDir)
 	if err != nil {
 		return Meta{}, nil, nil, err
@@ -1085,7 +1163,7 @@ func (r *Room) SnapshotState() (Meta, []Peer, []msg.Message, error) {
 	if err != nil {
 		return Meta{}, nil, nil, err
 	}
-	msgs, err := msg.ReadAll(r.messagesDir())
+	msgs, err := msg.ReadIncremental(r.messagesDir(), cache)
 	if err != nil {
 		return Meta{}, nil, nil, err
 	}
@@ -1401,6 +1479,9 @@ func (r *Room) writeMetaUnlocked(m Meta) error {
 }
 
 func (r *Room) readPeerUnlocked(id string) (Peer, error) {
+	if !IsValidID(id) {
+		return Peer{}, fmt.Errorf("%w: %q", ErrInvalidID, id)
+	}
 	data, err := os.ReadFile(r.peerPath(id))
 	if err != nil {
 		return Peer{}, err

@@ -297,3 +297,88 @@ func TestMaxWaitReturnsStillWaitingWithoutMarkingStale(t *testing.T) {
 		}
 	}
 }
+
+func TestPeerCanWaitForLeadReplyDuringOpenRound(t *testing.T) {
+	r := newWaitTestRoom(t)
+	sRes, err := r.Start(room.StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(room.JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Lead posts round 1 proposal.
+	if _, err := r.Post(room.PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "draft 1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer receives proposal via wait (marks reviewing round 1, advances cursor).
+	wake1, err := Run(context.Background(), r, Options{As: p1.Peer.ID, PollInterval: 10 * time.Millisecond})
+	if err != nil || wake1.Event != EventProposal {
+		t.Fatalf("initial peer wake = %+v, err=%v", wake1, err)
+	}
+
+	// Peer asks lead a question before submitting its review.
+	if _, err := r.Post(room.PostOpts{As: p1.Peer.ID, Kind: msg.KindNote, To: "lead", Body: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer waits for lead's reply: MUST NOT immediately return event: proposal again!
+	peerReplyCh := make(chan Result, 1)
+	peerErrCh := make(chan error, 1)
+	go func() {
+		res, err := Run(context.Background(), r, Options{
+			As:           p1.Peer.ID,
+			PollInterval: 10 * time.Millisecond,
+		})
+		if err != nil {
+			peerErrCh <- err
+			return
+		}
+		peerReplyCh <- res
+	}()
+
+	select {
+	case err := <-peerErrCh:
+		t.Fatalf("peer wait failed: %v", err)
+	case res := <-peerReplyCh:
+		t.Fatalf("peer woke immediately instead of waiting for lead reply: %+v", res)
+	case <-time.After(80 * time.Millisecond):
+		// Good: peer is waiting cleanly for lead's reply.
+	}
+
+	// Lead wakes on peer's question and replies to peer.
+	leadNote, err := Run(context.Background(), r, Options{As: sRes.Lead.ID, PollInterval: 10 * time.Millisecond})
+	if err != nil || leadNote.Event != EventNote {
+		t.Fatalf("expected lead EventNote, got %+v err=%v", leadNote, err)
+	}
+	if _, err := r.Post(room.PostOpts{As: sRes.Lead.ID, Kind: msg.KindNote, To: p1.Peer.ID, Body: "because X"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer wakes with EventNote containing lead's answer.
+	select {
+	case err := <-peerErrCh:
+		t.Fatalf("peer wait failed: %v", err)
+	case res := <-peerReplyCh:
+		if res.Event != EventNote {
+			t.Fatalf("expected peer EventNote, got %+v", res)
+		}
+		if len(res.Messages) == 0 || res.Messages[len(res.Messages)-1].Body != "because X" {
+			t.Fatalf("expected lead reply 'because X', got %+v", res.Messages)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer did not wake on lead reply note")
+	}
+
+	// Peer now submits its review and lead finishes round 1 cleanly.
+	if _, err := r.Post(room.PostOpts{As: p1.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictApprove, Body: "makes sense"}); err != nil {
+		t.Fatal(err)
+	}
+	leadFinal, err := Run(context.Background(), r, Options{As: sRes.Lead.ID, PollInterval: 10 * time.Millisecond})
+	if err != nil || leadFinal.Event != EventRoundReady {
+		t.Fatalf("expected EventRoundReady, got %+v err=%v", leadFinal, err)
+	}
+}

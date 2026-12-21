@@ -402,6 +402,12 @@ func WriteAtomic(messagesDir string, m Message) (string, error) {
 
 // ReadAll reads and parses all finalized messages in messagesDir sorted by sequence number.
 func ReadAll(messagesDir string) ([]Message, error) {
+	return ReadIncremental(messagesDir, nil)
+}
+
+// ReadIncremental reads finalized messages in messagesDir, reusing already-parsed
+// immutable messages from cache (keyed by filename) so repeated polls only parse new files.
+func ReadIncremental(messagesDir string, cache map[string]Message) ([]Message, error) {
 	entries, err := os.ReadDir(messagesDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -431,6 +437,12 @@ func ReadAll(messagesDir string) ([]Message, error) {
 
 	msgs := make([]Message, 0, len(valid))
 	for _, v := range valid {
+		if cache != nil {
+			if cached, ok := cache[v.name]; ok {
+				msgs = append(msgs, cached)
+				continue
+			}
+		}
 		data, err := os.ReadFile(filepath.Join(messagesDir, v.name))
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -444,6 +456,9 @@ func ReadAll(messagesDir string) ([]Message, error) {
 		}
 		if m.Seq == 0 {
 			m.Seq = v.seq
+		}
+		if cache != nil {
+			cache[v.name] = m
 		}
 		msgs = append(msgs, m)
 	}

@@ -48,9 +48,15 @@ func Run(ctx context.Context, r *room.Room, opts Options) error {
 	lastSeq := 0
 	initialized := false
 	printedWaiting := false
+	msgCache := make(map[string]msg.Message)
+	lastFP := ""
 
 	render := func() (bool, error) {
-		meta, peers, msgs, err := r.SnapshotState()
+		fp := r.Fingerprint()
+		if initialized && fp == lastFP {
+			return false, nil
+		}
+		meta, peers, msgs, err := r.SnapshotStateCached(msgCache)
 		if err != nil {
 			if errors.Is(err, room.ErrRoomNotFound) {
 				if !printedWaiting {
@@ -61,6 +67,7 @@ func Run(ctx context.Context, r *room.Room, opts Options) error {
 			}
 			return false, err
 		}
+		lastFP = fp
 
 		if !initialized {
 			initialized = true

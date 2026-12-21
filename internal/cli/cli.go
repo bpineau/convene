@@ -306,7 +306,7 @@ func runPost(args []string, deps Deps) (int, error) {
 		} else if kind == msg.KindReview && verdict == msg.VerdictAbstain {
 			body = "Abstained."
 		} else {
-			return 1, fmt.Errorf("empty message body: pass -m, --file, or stdin")
+			return 1, fmt.Errorf("empty message body: pass -m, --file <path>, or --file - for stdin")
 		}
 	}
 
@@ -472,6 +472,9 @@ func runRead(args []string, deps Deps) error {
 
 	var caller *room.Peer
 	if asID != "" {
+		if !room.IsValidID(asID) {
+			return fmt.Errorf("%w: %q", room.ErrInvalidID, asID)
+		}
 		for i := range peers {
 			if peers[i].ID == asID {
 				caller = &peers[i]
@@ -820,6 +823,9 @@ func readBody(message, filePath string, positional []string, stdin io.Reader) (s
 	}
 	if filePath != "" {
 		if filePath == "-" {
+			if stdin == nil {
+				return "", nil
+			}
 			data, err := io.ReadAll(stdin)
 			return string(data), err
 		}
@@ -831,19 +837,6 @@ func readBody(message, filePath string, positional []string, stdin io.Reader) (s
 	}
 	if len(positional) > 0 {
 		return strings.Join(positional, " "), nil
-	}
-	// Read stdin only if it is piped (not a TTY).
-	if f, ok := stdin.(*os.File); ok {
-		if fi, err := f.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) != 0 {
-			return "", nil
-		}
-	}
-	if stdin != nil {
-		data, err := io.ReadAll(stdin)
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
 	}
 	return "", nil
 }

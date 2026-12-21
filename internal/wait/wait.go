@@ -55,6 +55,9 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 	if opts.As == "" {
 		return Result{}, fmt.Errorf("--as <id> is required")
 	}
+	if !room.IsValidID(opts.As) {
+		return Result{}, fmt.Errorf("%w: %q", room.ErrInvalidID, opts.As)
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -72,10 +75,14 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 	lastProgress := startTime
 	var timedOutInThisWait []string
 	timedOutSet := make(map[string]bool)
+	msgCache := make(map[string]msg.Message)
+	var lastFP string
+	var nextDeadline time.Time
 
 	checkOnce := func() (Result, bool, error) {
 		now := nowFn().UTC()
-		meta, peers, allMsgs, err := r.SnapshotState()
+		fpBefore := r.Fingerprint()
+		meta, peers, allMsgs, err := r.SnapshotStateCached(msgCache)
 		if err != nil {
 			return Result{}, false, err
 		}
@@ -122,10 +129,22 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 			}, true, nil
 		}
 
+		var res Result
+		var done bool
 		if caller.Role == msg.RoleLead {
-			return evalLead(r, meta, peers, allMsgs, caller, cursor, minPeers, pickupTimeout, reviewTimeout, now, &timedOutInThisWait, timedOutSet)
+			res, done, nextDeadline, err = evalLead(r, meta, peers, allMsgs, msgCache, caller, cursor, minPeers, pickupTimeout, reviewTimeout, now, &timedOutInThisWait, timedOutSet)
+		} else {
+			nextDeadline = time.Time{}
+			res, done, err = evalPeer(r, meta, peers, allMsgs, caller, cursor, pickupTimeout, reviewTimeout, now)
 		}
-		return evalPeer(r, meta, peers, allMsgs, caller, cursor, pickupTimeout, reviewTimeout, now)
+		if err == nil && !done {
+			lastFP = fpBefore
+			// If evalLead mutated peer state (e.g. MarkStale), refresh fingerprint after mutation.
+			if fpAfter := r.Fingerprint(); fpAfter != fpBefore {
+				lastFP = fpAfter
+			}
+		}
+		return res, done, err
 	}
 
 	// Evaluate immediately before sleeping to guarantee zero lost wakeups.
@@ -144,12 +163,17 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 				Reason: "interrupted",
 			}, nil
 		case <-ticker.C:
-			if res, done, err := checkOnce(); err != nil || done {
-				return res, err
-			}
 			now := nowFn().UTC()
+			fp := r.Fingerprint()
+			deadlineDue := !nextDeadline.IsZero() && !now.Before(nextDeadline)
+			if fp != lastFP || deadlineDue {
+				if res, done, err := checkOnce(); err != nil || done {
+					return res, err
+				}
+			}
+			now = nowFn().UTC()
 			if opts.MaxWait > 0 && now.Sub(startTime) >= opts.MaxWait {
-				statusLine, round, summary := currentStatusLine(r, opts.PickupTimeout, opts.ReviewTimeout, now)
+				statusLine, round, summary := currentStatusLine(r, msgCache, opts.PickupTimeout, opts.ReviewTimeout, now)
 				return Result{
 					Event:      EventStillWaiting,
 					Round:      round,
@@ -160,7 +184,7 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 			}
 			if opts.ProgressInterval > 0 && opts.OnProgress != nil && now.Sub(lastProgress) >= opts.ProgressInterval {
 				lastProgress = now
-				statusLine, _, _ := currentStatusLine(r, opts.PickupTimeout, opts.ReviewTimeout, now)
+				statusLine, _, _ := currentStatusLine(r, msgCache, opts.PickupTimeout, opts.ReviewTimeout, now)
 				if statusLine != "" {
 					opts.OnProgress(statusLine)
 				}
@@ -174,6 +198,7 @@ func evalLead(
 	meta room.Meta,
 	peers []room.Peer,
 	allMsgs []msg.Message,
+	msgCache map[string]msg.Message,
 	lead room.Peer,
 	cursor int,
 	minPeers int,
@@ -182,7 +207,7 @@ func evalLead(
 	now time.Time,
 	timedOutAcc *[]string,
 	timedOutSet map[string]bool,
-) (Result, bool, error) {
+) (Result, bool, time.Time, error) {
 	unread := messagesAfter(allMsgs, cursor)
 
 	// Targeted note to lead (or human broadcast) wakes lead immediately.
@@ -197,12 +222,12 @@ func evalLead(
 			Messages:   unread,
 			Summary:    summary,
 			StatusLine: summary.FormatOneLine(now, pickupTimeout, reviewTimeout),
-		}, true, nil
+		}, true, time.Time{}, nil
 	}
 
 	// If no proposal round is currently open, lead only wakes on targeted notes or close.
 	if !meta.RoundOpen || meta.CurrentRound == 0 {
-		return Result{}, false, nil
+		return Result{}, false, time.Time{}, nil
 	}
 
 	roundStart := meta.RoundStartedAt
@@ -259,9 +284,9 @@ func evalLead(
 	// Reload snapshot if we just marked peers stale.
 	if len(newlyTimedOutPickup) > 0 || len(newlyTimedOutReview) > 0 {
 		var err error
-		meta, peers, allMsgs, err = r.SnapshotState()
+		meta, peers, allMsgs, err = r.SnapshotStateCached(msgCache)
 		if err != nil {
-			return Result{}, false, err
+			return Result{}, false, time.Time{}, err
 		}
 		unread = messagesAfter(allMsgs, cursor)
 		summary = room.ComputeRoundSummary(meta, peers, allMsgs)
@@ -290,18 +315,20 @@ func evalLead(
 			Summary:    summary,
 			StatusLine: summary.FormatOneLine(now, pickupTimeout, reviewTimeout),
 			Reason:     "all peers have left the room",
-		}, true, nil
+		}, true, time.Time{}, nil
 	}
+
+	nextDL := earliestLeadDeadline(roundStart, activeCount, minPeers, summary, pickupTimeout, reviewTimeout)
 
 	// Still waiting for enough peers to join (activeCount < minPeers)?
 	if activeCount < minPeers {
 		// If nobody is currently pending and we haven't reached pickupTimeout since round start, wait for joins.
 		if now.Sub(roundStart) < pickupTimeout {
-			return Result{}, false, nil
+			return Result{}, false, nextDL, nil
 		}
 		// Pickup timeout elapsed without reaching minPeers, wait only if an already-joined peer is still reviewing.
 		if pendingCount > 0 {
-			return Result{}, false, nil
+			return Result{}, false, nextDL, nil
 		}
 		msgs := collectLeadWakeMessages(unread, summary)
 		if maxSeq := highestSeq(unread); maxSeq > cursor {
@@ -322,12 +349,12 @@ func evalLead(
 			StatusLine:    summary.FormatOneLine(now, pickupTimeout, reviewTimeout),
 			TimedOutPeers: append([]string(nil), (*timedOutAcc)...),
 			Reason:        reason,
-		}, true, nil
+		}, true, time.Time{}, nil
 	}
 
 	// Enough active peers exist (>= minPeers); wait until all remaining active peers respond.
 	if pendingCount > 0 {
-		return Result{}, false, nil
+		return Result{}, false, nextDL, nil
 	}
 
 	// All remaining active peers have responded!
@@ -350,7 +377,47 @@ func evalLead(
 		StatusLine:    summary.FormatOneLine(now, pickupTimeout, reviewTimeout),
 		TimedOutPeers: append([]string(nil), (*timedOutAcc)...),
 		Reason:        reason,
-	}, true, nil
+	}, true, time.Time{}, nil
+}
+
+func earliestLeadDeadline(
+	roundStart time.Time,
+	activeCount int,
+	minPeers int,
+	summary room.RoundSummary,
+	pickupTimeout time.Duration,
+	reviewTimeout time.Duration,
+) time.Time {
+	var minDL time.Time
+	consider := func(t time.Time) {
+		if t.IsZero() {
+			return
+		}
+		if minDL.IsZero() || t.Before(minDL) {
+			minDL = t
+		}
+	}
+	if activeCount < minPeers {
+		consider(roundStart.Add(pickupTimeout))
+	}
+	for _, p := range summary.PendingPickup {
+		base := roundStart
+		if p.JoinedAt.After(base) {
+			base = p.JoinedAt
+		}
+		consider(base.Add(pickupTimeout))
+	}
+	for _, p := range summary.Reviewing {
+		base := p.PickedUpAt
+		if base.IsZero() {
+			base = roundStart
+		}
+		if p.LastRoundActivityAt.After(base) {
+			base = p.LastRoundActivityAt
+		}
+		consider(base.Add(reviewTimeout))
+	}
+	return minDL
 }
 
 func evalPeer(
@@ -364,8 +431,12 @@ func evalPeer(
 	reviewTimeout time.Duration,
 	now time.Time,
 ) (Result, bool, error) {
-	// 1. Open proposal for a round this peer has not reviewed yet.
-	if meta.RoundOpen && meta.CurrentRound > 0 && peer.LastReviewedRound < meta.CurrentRound {
+	// 1. Open proposal that has not yet been delivered to this peer.
+	// Once delivered (ReviewingRound == CurrentRound and cursor >= LastProposalSeq),
+	// the peer can wait for targeted notes (e.g. a lead reply to a question) without
+	// immediately re-receiving the same proposal.
+	proposalNotDelivered := peer.ReviewingRound != meta.CurrentRound || cursor < meta.LastProposalSeq
+	if meta.RoundOpen && meta.CurrentRound > 0 && peer.LastReviewedRound < meta.CurrentRound && proposalNotDelivered {
 		var msgs []msg.Message
 		if cursor == 0 {
 			msgs = room.SelectCatchUp(meta, allMsgs, peer.ID)
@@ -455,8 +526,8 @@ func hasTargetedNote(unread []msg.Message, receiver room.Peer) bool {
 	return false
 }
 
-func currentStatusLine(r *room.Room, pickupOverride, reviewOverride time.Duration, now time.Time) (string, int, room.RoundSummary) {
-	meta, peers, allMsgs, err := r.SnapshotState()
+func currentStatusLine(r *room.Room, msgCache map[string]msg.Message, pickupOverride, reviewOverride time.Duration, now time.Time) (string, int, room.RoundSummary) {
+	meta, peers, allMsgs, err := r.SnapshotStateCached(msgCache)
 	if err != nil {
 		return "", 0, room.RoundSummary{}
 	}

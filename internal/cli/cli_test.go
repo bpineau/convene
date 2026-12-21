@@ -2,10 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestCLIEndToEndWorkflowAndSupersededExitCode(t *testing.T) {
@@ -99,5 +101,64 @@ func TestCLIEndToEndWorkflowAndSupersededExitCode(t *testing.T) {
 	code, out, errOut = runCLI("close", "-C", ws, "--dir", roomDir, "--as", "claude-opus-4-6-1", "-m", "done")
 	if code != 0 {
 		t.Fatalf("close failed: %d %s %s", code, out, errOut)
+	}
+}
+
+func TestPostDoesNotBlockOnOpenStdinAndSupportsDashFile(t *testing.T) {
+	roomDir := filepath.Join(t.TempDir(), "room")
+	ws := t.TempDir()
+
+	runCLI := func(stdin io.Reader, args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			Stdin:   stdin,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, e := runCLI(nil, "start", "-C", ws, "--dir", roomDir, "--model", "claude"); code != 0 {
+		t.Fatalf("start: %s", e)
+	}
+	if code, _, e := runCLI(nil, "join", "-C", ws, "--dir", roomDir, "--model", "codex"); code != 0 {
+		t.Fatalf("join: %s", e)
+	}
+	if code, _, e := runCLI(nil, "post", "-C", ws, "--dir", roomDir, "--as", "claude-1", "--kind", "proposal", "--mode", "answer", "-m", "r1"); code != 0 {
+		t.Fatalf("proposal: %s", e)
+	}
+
+	// Open pipe that never closes: post without --file - MUST NOT block!
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	done := make(chan int, 1)
+	var errOut string
+	go func() {
+		code, _, e := runCLI(pr, "post", "-C", ws, "--dir", roomDir, "--as", "codex-1", "--kind", "review", "--verdict", "approve")
+		errOut = e
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("review without -m failed: code=%d err=%s", code, errOut)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("post blocked waiting on open stdin without --file -")
+	}
+
+	// Explicit --file - reads stdin cleanly.
+	code, _, e := runCLI(strings.NewReader("from explicit stdin"), "post", "-C", ws, "--dir", roomDir, "--as", "codex-1", "--kind", "note", "--file", "-")
+	if code != 0 {
+		t.Fatalf("post --file - failed: %d %s", code, e)
+	}
+
+	// Path traversal in --as is rejected by read and post.
+	code, _, e = runCLI(nil, "read", "-C", ws, "--dir", roomDir, "--as", "../room")
+	if code == 0 || !strings.Contains(e, "invalid participant ID") {
+		t.Fatalf("expected invalid participant ID on read, got code=%d err=%q", code, e)
 	}
 }
