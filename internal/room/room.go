@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	ErrRoomNotFound  = errors.New("room does not exist")
+	ErrRoomNotFound  = errors.New("room does not exist (if the room is in another directory or named, pass -C <workspace> or --room <name>)")
 	ErrRoomAbandoned = errors.New("room is abandoned")
 	ErrRoomClosed    = errors.New("room is closed")
 	ErrPeerNotFound  = errors.New("participant not found")
@@ -639,9 +639,10 @@ type PostOpts struct {
 
 // PostResult is returned by Post.
 type PostResult struct {
-	Message            msg.Message
-	Meta               Meta
-	TraceabilityFooter string
+	Message            msg.Message `json:"message"`
+	Meta               Meta        `json:"meta"`
+	TraceabilityFooter string      `json:"traceability_footer,omitempty"`
+	Warning            string      `json:"warning,omitempty"`
 }
 
 // Post atomically appends a message and updates room/peer state.
@@ -728,6 +729,7 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 	}
 
 	var traceFooter string
+	var warning string
 
 	switch opts.Kind {
 	case msg.KindProposal:
@@ -769,6 +771,13 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 			mode = msg.ModeAnswer
 		}
 		m.Mode = mode
+		if (m.Mode == msg.ModeCode || m.Mode == msg.ModeMixed) && m.TargetCommit != "" && m.GitBase == m.TargetCommit {
+			short := m.TargetCommit
+			if len(short) > 12 {
+				short = short[:12]
+			}
+			warning = fmt.Sprintf("git_base equals target_commit (%s); no diff or changed_files will be shown to peers. If work was committed before `convene start`, re-post with `--base <commit-before-work>` (or use `--mode plan` / `--mode answer`).", short)
+		}
 
 		seq := nextSeqForMeta(&meta)
 		m.Seq = seq
@@ -928,6 +937,7 @@ func (r *Room) Post(opts PostOpts) (PostResult, error) {
 		Message:            m,
 		Meta:               meta,
 		TraceabilityFooter: traceFooter,
+		Warning:            warning,
 	}, nil
 }
 

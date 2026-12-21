@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -210,5 +211,167 @@ func TestInstallSkillAllAvoidsDuplicatesAndKeepsExplicitTargets(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fakeHome, ".codex", "skills", "convene", "SKILL.md")); err != nil {
 		t.Fatalf("expected explicit codex install: %v", err)
+	}
+}
+
+func TestSelectorInIdentityLineAndRoomNotFoundHint(t *testing.T) {
+	t.Setenv("CONVENE_DIR", t.TempDir())
+	ws := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = resolved
+	}
+	otherDir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(otherDir); err == nil {
+		otherDir = resolved
+	}
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			Stdin:   strings.NewReader(""),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Missing room error suggests -C and --room.
+	code, _, errOut := runCLI("status", "-C", ws)
+	if code == 0 || !strings.Contains(errOut, "-C") || !strings.Contains(errOut, "--room") {
+		t.Fatalf("expected -C/--room hint on missing room, got code=%d err=%q", code, errOut)
+	}
+
+	// Passing relative -C prints resolved absolute -C <ws> in identity and Next/Action lines.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(otherDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	relWS, err := filepath.Rel(otherDir, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCLI("start", "-C", relWS, "--model", "claude")
+	if code != 0 {
+		t.Fatalf("start -C rel failed: %d %s %s", code, out, errOut)
+	}
+	wantLead := "pass --as claude-1 -C " + ws + " to every convene command."
+	if !strings.Contains(out, wantLead) {
+		t.Fatalf("start output missing %q:\n%s", wantLead, out)
+	}
+
+	code, out, errOut = runCLI("join", "-C", relWS, "--model", "codex")
+	if code != 0 {
+		t.Fatalf("join -C rel failed: %d %s %s", code, out, errOut)
+	}
+	wantPeer := "pass --as codex-1 -C " + ws + " to every convene command."
+	if !strings.Contains(out, wantPeer) {
+		t.Fatalf("join output missing %q:\n%s", wantPeer, out)
+	}
+	if !strings.Contains(out, "convene wait --as codex-1 -C "+ws) {
+		t.Fatalf("join Action line missing -C selector:\n%s", out)
+	}
+
+	// Named room prints --room <name>.
+	code, out, errOut = runCLI("start", "--room", "audit-room", "--model", "gemini")
+	if code != 0 {
+		t.Fatalf("start --room failed: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(out, "pass --as gemini-1 --room audit-room to every convene command.") {
+		t.Fatalf("start --room missing selector:\n%s", out)
+	}
+
+	// Implicit room from cwd omits selector flags.
+	if err := os.Chdir(ws); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI("join", "--model", "gemini")
+	if code != 0 {
+		t.Fatalf("implicit join failed: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(out, "pass --as gemini-1 to every convene command.") {
+		t.Fatalf("implicit join should omit selector:\n%s", out)
+	}
+}
+
+func TestProposalWarnsWhenBaseEqualsTargetInCodeMode(t *testing.T) {
+	t.Setenv("CONVENE_DIR", t.TempDir())
+	repo := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@local")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "c1")
+	c1 := runGit("rev-parse", "HEAD")
+
+	// Commit work BEFORE `convene start`!
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-m", "c2-before-start")
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			Stdin:   strings.NewReader(""),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, e := runCLI("start", "-C", repo, "--model", "claude"); code != 0 {
+		t.Fatalf("start: %s", e)
+	}
+
+	// Default mode (no --mode) resolves to code -> MUST warn when base == target!
+	code, out, errOut := runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "-m", "review c2")
+	if code != 0 {
+		t.Fatalf("post default mode failed: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(out, "WARNING:") || !strings.Contains(out, "--base") {
+		t.Fatalf("expected --base warning for default code proposal when base==target, got:\n%s", out)
+	}
+
+	// Explicit --mode plan -> MUST NOT warn.
+	code, out, errOut = runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "--mode", "plan", "-m", "plan")
+	if code != 0 {
+		t.Fatalf("post plan failed: %d %s %s", code, out, errOut)
+	}
+	if strings.Contains(out, "WARNING:") {
+		t.Fatalf("plan proposal should not warn on base==target:\n%s", out)
+	}
+
+	// Explicit --base c1 -> MUST NOT warn and should show changed files on read.
+	code, out, errOut = runCLI("post", "-C", repo, "--as", "claude-1", "--kind", "proposal", "--base", c1, "-m", "review c2 with base")
+	if code != 0 {
+		t.Fatalf("post with --base failed: %d %s %s", code, out, errOut)
+	}
+	if strings.Contains(out, "WARNING:") {
+		t.Fatalf("proposal with explicit --base should not warn:\n%s", out)
+	}
+	code, readOut, errOut := runCLI("read", "-C", repo, "--round", "3")
+	if code != 0 || !strings.Contains(readOut, "git_base: "+c1) || !strings.Contains(readOut, "changed_files: a.txt") {
+		t.Fatalf("expected git_base and changed_files on round 3, got code=%d out=%q err=%q", code, readOut, errOut)
 	}
 }

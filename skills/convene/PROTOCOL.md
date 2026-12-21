@@ -72,12 +72,31 @@ In `code` (or `mixed` / `plan`) mode inside a git repository:
   - If the worktree is clean, the target is `HEAD`.
   - If the worktree is dirty (staged, unstaged, or untracked non-ignored files), `convene` snapshots the exact working tree into a commit using a temporary git index, without modifying the working tree, the real index, or `git stash list`.
   - The proposal header records `target_commit`, `target_ref`, `worktree`, `git_base` (defaults to the previous round's target commit, or the `HEAD` recorded when the session started, unless `--base` is passed), and `changed_files` across `git_base..target_commit`.
-- **Isolated peer verification**: Peers NEVER run destructive checkouts, builds, or edits in the lead's worktree. To build, test, or compare old vs new behavior, create a temporary detached worktree at `target_commit` and remove it before posting:
-  ```sh
-  git -C <worktree> worktree add --detach /tmp/convene-wt-<id>-r<R> <target_commit>
-  # run repo gate, -race tests, real binary under timeout, old/new comparisons
-  git -C <worktree> worktree remove --force /tmp/convene-wt-<id>-r<R>
-  ```
+- **Isolated peer verification**: Peers NEVER run destructive checkouts, builds, or edits in the lead's worktree. Use the following tiers in order:
+  1. **Temporary git worktree (preferred)**: Create a detached worktree at `target_commit` and remove it before posting:
+     ```sh
+     git -C <worktree> worktree add --detach /tmp/convene-wt-<id>-r<R> <target_commit>
+     # run repo gate, -race tests, real binary under timeout, old/new comparisons
+     git -C <worktree> worktree remove --force /tmp/convene-wt-<id>-r<R>
+     ```
+  2. **Peer sandbox blocks writes to the lead repo**: `git worktree add` writes to `<worktree>/.git/worktrees`, which fails when a peer's sandbox restricts writes to its own directory.
+     - First, inform the human and offer to grant write access to `<worktree>` for the session through your harness's approval or configuration mechanism.
+     - Otherwise, verify in a temporary shallow clone under `/tmp` that only reads from `<worktree>` (using `--depth 1` so large repositories do not copy full history on every round):
+       ```sh
+       git init /tmp/convene-wt-<id>-r<R>
+       git -C /tmp/convene-wt-<id>-r<R> fetch --depth 1 <worktree> <target_ref>
+       git -C /tmp/convene-wt-<id>-r<R> checkout --detach FETCH_HEAD
+       # For old-vs-new comparisons, also fetch git_base:
+       git -C /tmp/convene-wt-<id>-r<R> fetch --depth 1 <worktree> <git_base>
+       # Remove when done:
+       rm -rf /tmp/convene-wt-<id>-r<R>
+       ```
+  3. **Last resort (read-only inspection)**: If neither a worktree nor a `/tmp` clone can be built or tested, inspect the immutable target read-only directly from the lead's object store (never the lead's live working tree):
+     ```sh
+     git -C <worktree> diff <git_base> <target_commit>
+     git -C <worktree> show <target_commit>:<path>
+     ```
+     and state explicitly in your review that no build or tests could be run.
 - `convene close` (and room archiving) automatically deletes `refs/convene/<room-id>/*`.
 
 ---

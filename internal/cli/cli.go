@@ -187,8 +187,9 @@ func runStart(args []string, deps Deps) error {
 	if res.ArchivedNotice != "" {
 		outf(deps.Stdout, "Notice: %s\n", res.ArchivedNotice)
 	}
-	outf(deps.Stdout, "You are %s (lead) in room %s (workspace: %s); pass --as %s to every convene command.\n",
-		res.Lead.ID, res.Meta.RoomID, res.Meta.Workspace, res.Lead.ID)
+	sel := selectorFlags(cf, r.Loc)
+	outf(deps.Stdout, "You are %s (lead) in room %s (workspace: %s); pass --as %s%s to every convene command.\n",
+		res.Lead.ID, res.Meta.RoomID, res.Meta.Workspace, res.Lead.ID, sel)
 	outf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
 	outf(deps.Stdout, "Deadlines: pickup=%s review=%s max_rounds=%d\n",
 		res.Meta.PickupTimeout, res.Meta.ReviewTimeout, res.Meta.MaxRounds)
@@ -203,8 +204,8 @@ func runStart(args []string, deps Deps) error {
 			outf(deps.Stdout, "Waiting peers already joined: %s\n", strings.Join(ids, ", "))
 		}
 	}
-	outf(deps.Stdout, "Next: post a proposal with `convene post --as %s --kind proposal ...` then wait with `convene wait --as %s`.\n",
-		res.Lead.ID, res.Lead.ID)
+	outf(deps.Stdout, "Next: post a proposal with `convene post --as %s%s --kind proposal ...` then wait with `convene wait --as %s%s`.\n",
+		res.Lead.ID, sel, res.Lead.ID, sel)
 	return nil
 }
 
@@ -246,8 +247,9 @@ func runJoin(args []string, deps Deps) error {
 	if cf.asJSON {
 		return writeJSON(deps.Stdout, res)
 	}
-	outf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s to every convene command.\n",
-		res.Peer.ID, res.Meta.RoomID, res.Meta.Workspace, res.Peer.ID)
+	sel := selectorFlags(cf, r.Loc)
+	outf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s%s to every convene command.\n",
+		res.Peer.ID, res.Meta.RoomID, res.Meta.Workspace, res.Peer.ID, sel)
 	outf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
 	if res.CreatedWaiting {
 		outln(deps.Stdout, "Status: created room in waiting-for-lead state.")
@@ -261,10 +263,10 @@ func runJoin(args []string, deps Deps) error {
 		}
 	}
 	if res.Meta.RoundOpen && res.Meta.CurrentRound > 0 {
-		outf(deps.Stdout, "\nAction: marked reviewing round %d. Inspect the immutable target and submit `convene post --as %s --kind review --verdict <approve|changes-requested|abstain> ...`.\n",
-			res.Meta.CurrentRound, res.Peer.ID)
+		outf(deps.Stdout, "\nAction: marked reviewing round %d. Inspect the immutable target and submit `convene post --as %s%s --kind review --verdict <approve|changes-requested|abstain> ...`.\n",
+			res.Meta.CurrentRound, res.Peer.ID, sel)
 	} else {
-		outf(deps.Stdout, "\nAction: wait for the next proposal with `convene wait --as %s`.\n", res.Peer.ID)
+		outf(deps.Stdout, "\nAction: wait for the next proposal with `convene wait --as %s%s`.\n", res.Peer.ID, sel)
 	}
 	return nil
 }
@@ -365,6 +367,9 @@ func runPost(args []string, deps Deps) (int, error) {
 	if res.Message.TargetCommit != "" {
 		outf(deps.Stdout, "Target: %s (%s) ref=%s worktree=%s\n",
 			res.Message.TargetCommit, res.Message.TargetKind, res.Message.TargetRef, res.Message.Worktree)
+	}
+	if res.Warning != "" {
+		outf(deps.Stdout, "WARNING: %s\n", res.Warning)
 	}
 	if res.TraceabilityFooter != "" {
 		outf(deps.Stdout, "Traceability: %s\n", res.TraceabilityFooter)
@@ -904,4 +909,27 @@ func outln(w io.Writer, args ...any) {
 
 func outstr(w io.Writer, s string) {
 	_, _ = fmt.Fprint(w, s)
+}
+
+func selectorFlags(cf commonFlags, loc room.Location) string {
+	switch {
+	case cf.dir != "":
+		return " --dir " + shellArg(loc.RoomDir)
+	case cf.roomName != "":
+		return " --room " + shellArg(cf.roomName)
+	case cf.workspace != "":
+		return " -C " + shellArg(loc.Workspace)
+	default:
+		return ""
+	}
+}
+
+func shellArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(s, " \t\n\"'\\$&|;<>()*?[]{}!#~`") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
