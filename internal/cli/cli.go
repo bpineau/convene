@@ -73,7 +73,7 @@ func Run(args []string, deps Deps) int {
 		printUsage(deps.Stdout)
 		return 0
 	case "-v", "--version", "version":
-		fmt.Fprintf(deps.Stdout, "convene %s\n", deps.Version)
+		outf(deps.Stdout, "convene %s\n", deps.Version)
 		return 0
 	case "start":
 		err = runStart(rest, deps)
@@ -96,7 +96,7 @@ func Run(args []string, deps Deps) int {
 	case "install-skill":
 		err = runInstallSkill(rest, deps)
 	default:
-		fmt.Fprintf(deps.Stderr, "convene: unknown command %q\n\n", cmd)
+		outf(deps.Stderr, "convene: unknown command %q\n\n", cmd)
 		printUsage(deps.Stderr)
 		return 1
 	}
@@ -105,14 +105,14 @@ func Run(args []string, deps Deps) int {
 		if exitCode == 0 {
 			exitCode = 1
 		}
-		fmt.Fprintf(deps.Stderr, "convene %s: %v\n", cmd, err)
+		outf(deps.Stderr, "convene %s: %v\n", cmd, err)
 		return exitCode
 	}
 	return exitCode
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `convene - live peer review across AI agent terminals
+	outstr(w, `convene - live peer review across AI agent terminals
 
 Usage:
   convene <command> [flags]
@@ -185,12 +185,12 @@ func runStart(args []string, deps Deps) error {
 		return writeJSON(deps.Stdout, res)
 	}
 	if res.ArchivedNotice != "" {
-		fmt.Fprintf(deps.Stdout, "Notice: %s\n", res.ArchivedNotice)
+		outf(deps.Stdout, "Notice: %s\n", res.ArchivedNotice)
 	}
-	fmt.Fprintf(deps.Stdout, "You are %s (lead) in room %s (workspace: %s); pass --as %s to every convene command.\n",
+	outf(deps.Stdout, "You are %s (lead) in room %s (workspace: %s); pass --as %s to every convene command.\n",
 		res.Lead.ID, res.Meta.RoomID, res.Meta.Workspace, res.Lead.ID)
-	fmt.Fprintf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
-	fmt.Fprintf(deps.Stdout, "Deadlines: pickup=%s review=%s max_rounds=%d\n",
+	outf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
+	outf(deps.Stdout, "Deadlines: pickup=%s review=%s max_rounds=%d\n",
 		res.Meta.PickupTimeout, res.Meta.ReviewTimeout, res.Meta.MaxRounds)
 	if len(res.ExistingPeers) > 0 {
 		var ids []string
@@ -200,10 +200,10 @@ func runStart(args []string, deps Deps) error {
 			}
 		}
 		if len(ids) > 0 {
-			fmt.Fprintf(deps.Stdout, "Waiting peers already joined: %s\n", strings.Join(ids, ", "))
+			outf(deps.Stdout, "Waiting peers already joined: %s\n", strings.Join(ids, ", "))
 		}
 	}
-	fmt.Fprintf(deps.Stdout, "Next: post a proposal with `convene post --as %s --kind proposal ...` then wait with `convene wait --as %s`.\n",
+	outf(deps.Stdout, "Next: post a proposal with `convene post --as %s --kind proposal ...` then wait with `convene wait --as %s`.\n",
 		res.Lead.ID, res.Lead.ID)
 	return nil
 }
@@ -246,25 +246,25 @@ func runJoin(args []string, deps Deps) error {
 	if cf.asJSON {
 		return writeJSON(deps.Stdout, res)
 	}
-	fmt.Fprintf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s to every convene command.\n",
+	outf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s to every convene command.\n",
 		res.Peer.ID, res.Meta.RoomID, res.Meta.Workspace, res.Peer.ID)
-	fmt.Fprintf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
+	outf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
 	if res.CreatedWaiting {
-		fmt.Fprintln(deps.Stdout, "Status: created room in waiting-for-lead state.")
+		outln(deps.Stdout, "Status: created room in waiting-for-lead state.")
 	} else if res.Meta.LeadID != "" {
-		fmt.Fprintf(deps.Stdout, "Lead: %s (round %d, open=%v)\n", res.Meta.LeadID, res.Meta.CurrentRound, res.Meta.RoundOpen)
+		outf(deps.Stdout, "Lead: %s (round %d, open=%v)\n", res.Meta.LeadID, res.Meta.CurrentRound, res.Meta.RoundOpen)
 	}
 	if len(res.CatchUpMessages) > 0 {
-		fmt.Fprintln(deps.Stdout, "\n--- Catch-up messages ---")
+		outln(deps.Stdout, "\n--- Catch-up messages ---")
 		for _, m := range res.CatchUpMessages {
 			printMessagePlain(deps.Stdout, m)
 		}
 	}
 	if res.Meta.RoundOpen && res.Meta.CurrentRound > 0 {
-		fmt.Fprintf(deps.Stdout, "\nAction: marked reviewing round %d. Inspect the immutable target and submit `convene post --as %s --kind review --verdict <approve|changes-requested|abstain> ...`.\n",
+		outf(deps.Stdout, "\nAction: marked reviewing round %d. Inspect the immutable target and submit `convene post --as %s --kind review --verdict <approve|changes-requested|abstain> ...`.\n",
 			res.Meta.CurrentRound, res.Peer.ID)
 	} else {
-		fmt.Fprintf(deps.Stdout, "\nAction: wait for the next proposal with `convene wait --as %s`.\n", res.Peer.ID)
+		outf(deps.Stdout, "\nAction: wait for the next proposal with `convene wait --as %s`.\n", res.Peer.ID)
 	}
 	return nil
 }
@@ -341,9 +341,9 @@ func runPost(args []string, deps Deps) (int, error) {
 				})
 				return 2, nil
 			}
-			fmt.Fprintf(deps.Stdout, "WARNING: round %d was superseded by round %d (proposal #%04d).\n",
+			outf(deps.Stdout, "WARNING: round %d was superseded by round %d (proposal #%04d).\n",
 				supErr.AttemptedRound, supErr.CurrentRound, supErr.ProposalSeq)
-			fmt.Fprintf(deps.Stdout, "Your review was NOT counted for round %d. Marked reviewing round %d; review the new proposal below:\n",
+			outf(deps.Stdout, "Your review was NOT counted for round %d. Marked reviewing round %d; review the new proposal below:\n",
 				supErr.CurrentRound, supErr.CurrentRound)
 			for _, m := range supErr.CurrentMessages {
 				printMessagePlain(deps.Stdout, m)
@@ -360,14 +360,14 @@ func runPost(args []string, deps Deps) (int, error) {
 	if cf.asJSON {
 		return 0, writeJSON(deps.Stdout, res)
 	}
-	fmt.Fprintf(deps.Stdout, "Posted #%04d (%s, round %d) -> %s\n",
+	outf(deps.Stdout, "Posted #%04d (%s, round %d) -> %s\n",
 		res.Message.Seq, res.Message.Kind, res.Message.Round, res.Message.Filename)
 	if res.Message.TargetCommit != "" {
-		fmt.Fprintf(deps.Stdout, "Target: %s (%s) ref=%s worktree=%s\n",
+		outf(deps.Stdout, "Target: %s (%s) ref=%s worktree=%s\n",
 			res.Message.TargetCommit, res.Message.TargetKind, res.Message.TargetRef, res.Message.Worktree)
 	}
 	if res.TraceabilityFooter != "" {
-		fmt.Fprintf(deps.Stdout, "Traceability: %s\n", res.TraceabilityFooter)
+		outf(deps.Stdout, "Traceability: %s\n", res.TraceabilityFooter)
 	}
 	return 0, nil
 }
@@ -409,7 +409,7 @@ func runWait(args []string, deps Deps) error {
 		MaxWait:          maxWait,
 		ProgressInterval: progressInterval,
 		OnProgress: func(line string) {
-			fmt.Fprintf(deps.Stderr, "[convene] %s\n", line)
+			outf(deps.Stderr, "[convene] %s\n", line)
 		},
 	})
 	if err != nil {
@@ -420,21 +420,21 @@ func runWait(args []string, deps Deps) error {
 		return writeJSON(deps.Stdout, res)
 	}
 
-	fmt.Fprintf(deps.Stdout, "event: %s\n", res.Event)
+	outf(deps.Stdout, "event: %s\n", res.Event)
 	if res.Round > 0 {
-		fmt.Fprintf(deps.Stdout, "round: %d\n", res.Round)
+		outf(deps.Stdout, "round: %d\n", res.Round)
 	}
 	if res.StatusLine != "" {
-		fmt.Fprintf(deps.Stdout, "status: %s\n", res.StatusLine)
+		outf(deps.Stdout, "status: %s\n", res.StatusLine)
 	}
 	if res.Reason != "" {
-		fmt.Fprintf(deps.Stdout, "reason: %s\n", res.Reason)
+		outf(deps.Stdout, "reason: %s\n", res.Reason)
 	}
 	if len(res.TimedOutPeers) > 0 {
-		fmt.Fprintf(deps.Stdout, "timed_out_peers: %s\n", strings.Join(res.TimedOutPeers, ", "))
+		outf(deps.Stdout, "timed_out_peers: %s\n", strings.Join(res.TimedOutPeers, ", "))
 	}
 	if len(res.Messages) > 0 {
-		fmt.Fprintln(deps.Stdout, "")
+		outln(deps.Stdout, "")
 		for _, m := range res.Messages {
 			printMessagePlain(deps.Stdout, m)
 		}
@@ -541,7 +541,7 @@ func runRead(args []string, deps Deps) error {
 		return writeJSON(deps.Stdout, selected)
 	}
 	if len(selected) == 0 {
-		fmt.Fprintln(deps.Stdout, "(no matching messages)")
+		outln(deps.Stdout, "(no matching messages)")
 		return nil
 	}
 	for _, m := range selected {
@@ -599,26 +599,26 @@ func runStatus(args []string, deps Deps) error {
 	if abandoned {
 		statusStr += fmt.Sprintf(" (ABANDONED: inactive for %s)", now.Sub(meta.LastActivityAt).Truncate(time.Minute))
 	}
-	fmt.Fprintf(deps.Stdout, "Room:      %s\n", meta.RoomID)
-	fmt.Fprintf(deps.Stdout, "Dir:       %s\n", r.Loc.RoomDir)
-	fmt.Fprintf(deps.Stdout, "Workspace: %s\n", meta.Workspace)
+	outf(deps.Stdout, "Room:      %s\n", meta.RoomID)
+	outf(deps.Stdout, "Dir:       %s\n", r.Loc.RoomDir)
+	outf(deps.Stdout, "Workspace: %s\n", meta.Workspace)
 	if meta.Topic != "" {
-		fmt.Fprintf(deps.Stdout, "Topic:     %s\n", meta.Topic)
+		outf(deps.Stdout, "Topic:     %s\n", meta.Topic)
 	}
-	fmt.Fprintf(deps.Stdout, "Status:    %s\n", statusStr)
-	fmt.Fprintf(deps.Stdout, "Round:     %d (open=%v, messages=%d)\n", meta.CurrentRound, meta.RoundOpen, len(allMsgs))
-	fmt.Fprintf(deps.Stdout, "Deadlines: pickup=%s review=%s max_rounds=%d\n", meta.PickupTimeout, meta.ReviewTimeout, meta.MaxRounds)
+	outf(deps.Stdout, "Status:    %s\n", statusStr)
+	outf(deps.Stdout, "Round:     %d (open=%v, messages=%d)\n", meta.CurrentRound, meta.RoundOpen, len(allMsgs))
+	outf(deps.Stdout, "Deadlines: pickup=%s review=%s max_rounds=%d\n", meta.PickupTimeout, meta.ReviewTimeout, meta.MaxRounds)
 	if currentProposal != nil && currentProposal.TargetCommit != "" {
-		fmt.Fprintf(deps.Stdout, "Target:    %s (%s) ref=%s worktree=%s\n",
+		outf(deps.Stdout, "Target:    %s (%s) ref=%s worktree=%s\n",
 			currentProposal.TargetCommit, currentProposal.TargetKind, currentProposal.TargetRef, currentProposal.Worktree)
 	}
 	if meta.CurrentRound > 0 {
-		fmt.Fprintf(deps.Stdout, "Summary:   %s\n", summary.FormatOneLine(now, meta.PickupTimeout, meta.ReviewTimeout))
+		outf(deps.Stdout, "Summary:   %s\n", summary.FormatOneLine(now, meta.PickupTimeout, meta.ReviewTimeout))
 	}
 
-	fmt.Fprintln(deps.Stdout, "\nParticipants:")
+	outln(deps.Stdout, "\nParticipants:")
 	if len(peers) == 0 {
-		fmt.Fprintln(deps.Stdout, "  (none)")
+		outln(deps.Stdout, "  (none)")
 		return nil
 	}
 	for _, p := range peers {
@@ -639,16 +639,16 @@ func runStatus(args []string, deps Deps) error {
 				metaParts = append(metaParts, fmt.Sprintf("r%d=not-picked-up", meta.CurrentRound))
 			}
 		}
-		fmt.Fprintf(deps.Stdout, "  - %s [%s]\n", p.ID, strings.Join(metaParts, ", "))
+		outf(deps.Stdout, "  - %s [%s]\n", p.ID, strings.Join(metaParts, ", "))
 		if p.Focus != "" {
-			fmt.Fprintf(deps.Stdout, "      focus:       %s\n", p.Focus)
+			outf(deps.Stdout, "      focus:       %s\n", p.Focus)
 		}
 		if p.LastAction != "" {
 			ago := now.Sub(p.LastSeen).Truncate(time.Second)
 			if ago < 0 {
 				ago = 0
 			}
-			fmt.Fprintf(deps.Stdout, "      last_action: %s (%s ago)\n", p.LastAction, ago)
+			outf(deps.Stdout, "      last_action: %s (%s ago)\n", p.LastAction, ago)
 		}
 	}
 	return nil
@@ -685,7 +685,7 @@ func runLeave(args []string, deps Deps) error {
 	if cf.asJSON {
 		return writeJSON(deps.Stdout, m)
 	}
-	fmt.Fprintf(deps.Stdout, "%s left room %s (#%04d).\n", asID, r.Loc.RoomID, m.Seq)
+	outf(deps.Stdout, "%s left room %s (#%04d).\n", asID, r.Loc.RoomID, m.Seq)
 	return nil
 }
 
@@ -719,7 +719,7 @@ func runClose(args []string, deps Deps) error {
 	if cf.asJSON {
 		return writeJSON(deps.Stdout, m)
 	}
-	fmt.Fprintf(deps.Stdout, "Closed room %s (#%04d) and cleaned up local refs/convene/%s/.\n", r.Loc.RoomID, m.Seq, r.Loc.RoomID)
+	outf(deps.Stdout, "Closed room %s (#%04d) and cleaned up local refs/convene/%s/.\n", r.Loc.RoomID, m.Seq, r.Loc.RoomID)
 	return nil
 }
 
@@ -812,7 +812,7 @@ func runInstallSkill(args []string, deps Deps) error {
 				return fmt.Errorf("write %s: %w", outPath, err)
 			}
 		}
-		fmt.Fprintf(deps.Stdout, "Installed convene skill -> %s\n", dir)
+		outf(deps.Stdout, "Installed convene skill -> %s\n", dir)
 	}
 	return nil
 }
@@ -862,31 +862,43 @@ func printMessagePlain(w io.Writer, m msg.Message) {
 	if m.ReplyTo > 0 {
 		tags = append(tags, fmt.Sprintf("reply_to=%d", m.ReplyTo))
 	}
-	fmt.Fprintf(w, "=== #%04d %s (%s) [%s] %s ===\n",
+	outf(w, "=== #%04d %s (%s) [%s] %s ===\n",
 		m.Seq, m.From, m.Role, strings.Join(tags, " "), m.Timestamp.UTC().Format(time.RFC3339))
 	if m.TargetCommit != "" {
-		fmt.Fprintf(w, "target_commit: %s (%s)\n", m.TargetCommit, m.TargetKind)
+		outf(w, "target_commit: %s (%s)\n", m.TargetCommit, m.TargetKind)
 		if m.TargetRef != "" {
-			fmt.Fprintf(w, "target_ref: %s\n", m.TargetRef)
+			outf(w, "target_ref: %s\n", m.TargetRef)
 		}
 		if m.Worktree != "" {
-			fmt.Fprintf(w, "worktree: %s\n", m.Worktree)
+			outf(w, "worktree: %s\n", m.Worktree)
 		}
 		if m.GitBase != "" && m.GitBase != m.TargetCommit {
-			fmt.Fprintf(w, "git_base: %s\n", m.GitBase)
+			outf(w, "git_base: %s\n", m.GitBase)
 		}
 		if len(m.ChangedFiles) > 0 {
-			fmt.Fprintf(w, "changed_files: %s\n", strings.Join(m.ChangedFiles, ", "))
+			outf(w, "changed_files: %s\n", strings.Join(m.ChangedFiles, ", "))
 		}
 	}
 	if strings.TrimSpace(m.Body) != "" {
-		fmt.Fprintln(w, m.Body)
+		outln(w, m.Body)
 	}
-	fmt.Fprintln(w, "")
+	outln(w, "")
 }
 
 func writeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
+}
+
+func outf(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func outln(w io.Writer, args ...any) {
+	_, _ = fmt.Fprintln(w, args...)
+}
+
+func outstr(w io.Writer, s string) {
+	_, _ = fmt.Fprint(w, s)
 }

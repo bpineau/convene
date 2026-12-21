@@ -131,8 +131,8 @@ func TestPostDoesNotBlockOnOpenStdinAndSupportsDashFile(t *testing.T) {
 
 	// Open pipe that never closes: post without --file - MUST NOT block!
 	pr, pw := io.Pipe()
-	defer pw.Close()
-	defer pr.Close()
+	defer func() { _ = pw.Close() }()
+	defer func() { _ = pr.Close() }()
 
 	done := make(chan int, 1)
 	var errOut string

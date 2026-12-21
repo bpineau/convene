@@ -23,7 +23,7 @@ func acquireLock(roomDir string) (*fileLock, error) {
 		return nil, fmt.Errorf("open lock %s: %w", lockPath, err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, fmt.Errorf("flock %s: %w", lockPath, err)
 	}
 	return &fileLock{f: f}, nil

@@ -382,11 +382,11 @@ func WriteAtomic(messagesDir string, m Message) (string, error) {
 	}()
 
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return "", fmt.Errorf("write temp message: %w", err)
 	}
 	if err := tmp.Chmod(0600); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return "", fmt.Errorf("chmod temp message: %w", err)
 	}
 	if err := tmp.Close(); err != nil {

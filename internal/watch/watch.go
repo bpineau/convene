@@ -43,7 +43,7 @@ func Run(ctx context.Context, r *room.Room, opts Options) error {
 		poll = 250 * time.Millisecond
 	}
 
-	fmt.Fprintf(out, "%sWatching room %s (%s)%s\n", c(opts.Color, ansiDim), r.Loc.RoomID, r.Loc.RoomDir, c(opts.Color, ansiReset))
+	outf(out, "%sWatching room %s (%s)%s\n", c(opts.Color, ansiDim), r.Loc.RoomID, r.Loc.RoomDir, c(opts.Color, ansiReset))
 
 	lastSeq := 0
 	initialized := false
@@ -60,7 +60,7 @@ func Run(ctx context.Context, r *room.Room, opts Options) error {
 		if err != nil {
 			if errors.Is(err, room.ErrRoomNotFound) {
 				if !printedWaiting {
-					fmt.Fprintf(out, "%sWaiting for room to be created...%s\n", c(opts.Color, ansiDim), c(opts.Color, ansiReset))
+					outf(out, "%sWaiting for room to be created...%s\n", c(opts.Color, ansiDim), c(opts.Color, ansiReset))
 					printedWaiting = true
 				}
 				return false, nil
@@ -97,14 +97,14 @@ func Run(ctx context.Context, r *room.Room, opts Options) error {
 
 		if printedAny && meta.RoundOpen && meta.CurrentRound > 0 {
 			summary := room.ComputeRoundSummary(meta, peers, msgs)
-			fmt.Fprintf(out, "%s[status] %s%s\n",
+			outf(out, "%s[status] %s%s\n",
 				c(opts.Color, ansiDim),
 				summary.FormatOneLine(time.Now().UTC(), meta.PickupTimeout, meta.ReviewTimeout),
 				c(opts.Color, ansiReset))
 		}
 
 		if meta.Status == room.StatusClosed {
-			fmt.Fprintf(out, "%s[closed] Room %s closed.%s\n", c(opts.Color, ansiDim), meta.RoomID, c(opts.Color, ansiReset))
+			outf(out, "%s[closed] Room %s closed.%s\n", c(opts.Color, ansiDim), meta.RoomID, c(opts.Color, ansiReset))
 			return true, nil
 		}
 		return false, nil
@@ -164,7 +164,7 @@ func printMessage(out io.Writer, m msg.Message, color bool) {
 		badges = append(badges, "to="+m.To)
 	}
 
-	fmt.Fprintf(out, "\n%s#%04d%s %s%s%s %s%s %s%s [%s]\n",
+	outf(out, "\n%s#%04d%s %s%s%s %s%s %s%s [%s]\n",
 		c(color, ansiBold), m.Seq, c(color, ansiReset),
 		c(color, ansiDim), ts, c(color, ansiReset),
 		c(color, roleColor+ansiBold), strings.ToUpper(m.Role), m.From, c(color, ansiReset),
@@ -175,12 +175,20 @@ func printMessage(out io.Writer, m msg.Message, color bool) {
 		if len(short) > 12 {
 			short = short[:12]
 		}
-		fmt.Fprintf(out, "%starget: %s (%s) ref=%s worktree=%s%s\n",
+		outf(out, "%starget: %s (%s) ref=%s worktree=%s%s\n",
 			c(color, ansiDim), short, m.TargetKind, m.TargetRef, m.Worktree, c(color, ansiReset))
 	}
 	if strings.TrimSpace(m.Body) != "" {
-		fmt.Fprintln(out, m.Body)
+		outln(out, m.Body)
 	}
+}
+
+func outf(w io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func outln(w io.Writer, args ...any) {
+	_, _ = fmt.Fprintln(w, args...)
 }
 
 func c(enabled bool, code string) string {

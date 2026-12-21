@@ -382,3 +382,49 @@ func TestPeerCanWaitForLeadReplyDuringOpenRound(t *testing.T) {
 		t.Fatalf("expected EventRoundReady, got %+v err=%v", leadFinal, err)
 	}
 }
+
+func TestWaitDoesNotMissNoteWrittenBetweenSnapshotAndEvalEnd(t *testing.T) {
+	r := newWaitTestRoom(t)
+	sRes, err := r.Start(room.StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(room.JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate another process writing a targeted note right after SnapshotStateCached
+	// returns on the initial check, before checkOnce records lastFP.
+	injected := false
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	res, err := Run(ctx, r, Options{
+		As:           p1.Peer.ID,
+		PollInterval: 10 * time.Millisecond,
+		afterSnapshot: func() {
+			if injected {
+				return
+			}
+			injected = true
+			if _, pErr := r.Post(room.PostOpts{
+				As:   sRes.Lead.ID,
+				Kind: msg.KindNote,
+				To:   p1.Peer.ID,
+				Body: "concurrent targeted note",
+			}); pErr != nil {
+				t.Errorf("inject note: %v", pErr)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("wait returned error: %v", err)
+	}
+	if res.Event != EventNote {
+		t.Fatalf("expected EventNote for concurrent write, got %+v", res)
+	}
+	if len(res.Messages) == 0 || res.Messages[len(res.Messages)-1].Body != "concurrent targeted note" {
+		t.Fatalf("missing injected note in result: %+v", res.Messages)
+	}
+}

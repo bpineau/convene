@@ -36,6 +36,7 @@ type Options struct {
 	PollInterval     time.Duration
 	OnProgress       func(line string)
 	Now              func() time.Time
+	afterSnapshot    func() // test hook invoked right after SnapshotStateCached
 }
 
 // Result describes why Wait returned and includes the relevant messages.
@@ -85,6 +86,9 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 		meta, peers, allMsgs, err := r.SnapshotStateCached(msgCache)
 		if err != nil {
 			return Result{}, false, err
+		}
+		if opts.afterSnapshot != nil {
+			opts.afterSnapshot()
 		}
 
 		caller, found := findPeer(peers, opts.As)
@@ -138,11 +142,10 @@ func Run(ctx context.Context, r *room.Room, opts Options) (Result, error) {
 			res, done, err = evalPeer(r, meta, peers, allMsgs, caller, cursor, pickupTimeout, reviewTimeout, now)
 		}
 		if err == nil && !done {
+			// Always record fpBefore (never re-stat after evaluation): a concurrent
+			// writer may have mutated the room after SnapshotStateCached returned,
+			// and re-statting here would swallow that change as already seen.
 			lastFP = fpBefore
-			// If evalLead mutated peer state (e.g. MarkStale), refresh fingerprint after mutation.
-			if fpAfter := r.Fingerprint(); fpAfter != fpBefore {
-				lastFP = fpAfter
-			}
 		}
 		return res, done, err
 	}
