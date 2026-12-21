@@ -2,12 +2,22 @@ package gitinfo
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+)
+
+const (
+	// LargePackThresholdKiB is 1 GiB in KiB (matching git count-objects -v units).
+	LargePackThresholdKiB int64 = 1024 * 1024
+	// LargeIndexEntriesThreshold is the tracked file count above which a full worktree
+	// checkout becomes costly in time and disk space (195k files in llvm-project = 2.8 GiB, 18.8s).
+	LargeIndexEntriesThreshold uint32 = 100_000
 )
 
 // RepoInfo describes the git context of a workspace directory.
@@ -98,6 +108,65 @@ func HeadCommit(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(out)
+}
+
+// ReadIndexEntryCount reads the tracked entry count from the 12-byte DIRC header
+// of a git index file in O(1) without spawning a git subprocess.
+func ReadIndexEntryCount(indexPath string) (uint32, error) {
+	f, err := os.Open(indexPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	var hdr [12]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return 0, err
+	}
+	if string(hdr[0:4]) != "DIRC" {
+		return 0, fmt.Errorf("unexpected git index signature %q", string(hdr[0:4]))
+	}
+	return binary.BigEndian.Uint32(hdr[8:12]), nil
+}
+
+// IndexEntryCount returns the tracked file count from dir's git index header.
+func IndexEntryCount(dir string) (uint32, error) {
+	fastPath := filepath.Join(dir, ".git", "index")
+	if n, err := ReadIndexEntryCount(fastPath); err == nil {
+		return n, nil
+	}
+	idxOut, err := runGit(dir, nil, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return 0, err
+	}
+	idxPath := strings.TrimSpace(idxOut)
+	if !filepath.IsAbs(idxPath) {
+		idxPath = filepath.Join(dir, idxPath)
+	}
+	return ReadIndexEntryCount(idxPath)
+}
+
+// ParseCountObjectsSizePackKiB parses the "size-pack: <N>" KiB field from
+// `git count-objects -v` output.
+func ParseCountObjectsSizePackKiB(out string) int64 {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "size-pack:") {
+			raw := strings.TrimSpace(strings.TrimPrefix(line, "size-pack:"))
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n >= 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// PackSizeKiB runs `git count-objects -v` in dir and returns size-pack in KiB.
+func PackSizeKiB(dir string) (int64, error) {
+	out, err := runGit(dir, nil, "count-objects", "-v")
+	if err != nil {
+		return 0, err
+	}
+	return ParseCountObjectsSizePackKiB(out), nil
 }
 
 // CaptureSnapshot pins an immutable commit representing the exact current

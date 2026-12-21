@@ -395,3 +395,40 @@ func TestProposalWarnsWhenBaseEqualsTargetInCodeMode(t *testing.T) {
 		t.Fatalf("expected git_base and changed_files on round 3, got code=%d out=%q err=%q", code, readOut, errOut)
 	}
 }
+
+func TestFormatLargeRepoWarning(t *testing.T) {
+	const (
+		entryLimit = 100_000
+		packLimit  = 1024 * 1024 // 1 GiB in KiB
+	)
+
+	// At or below both thresholds -> no warning.
+	if w := formatLargeRepoWarning(entryLimit, packLimit, entryLimit, packLimit); w != "" {
+		t.Fatalf("expected empty warning at exact boundary, got %q", w)
+	}
+
+	// Exceeds tracked-file count only (e.g. shallow llvm-project: 195k files, 352 MiB pack).
+	wFiles := formatLargeRepoWarning(195_824, 360_494, entryLimit, packLimit)
+	for _, want := range []string{"195824 tracked files", "warn the human", "--no-checkout", "sparse-checkout"} {
+		if !strings.Contains(wFiles, want) {
+			t.Fatalf("file-count warning missing %q:\n%s", want, wFiles)
+		}
+	}
+	if strings.Contains(wFiles, "size-pack") {
+		t.Fatalf("file-count-only warning should not mention size-pack:\n%s", wFiles)
+	}
+
+	// Exceeds size-pack only (e.g. binary-heavy repo > 1 GiB).
+	wPack := formatLargeRepoWarning(50, 1572864, entryLimit, packLimit)
+	for _, want := range []string{"size-pack 1.5 GiB", "warn the human", "--no-checkout", "sparse-checkout"} {
+		if !strings.Contains(wPack, want) {
+			t.Fatalf("pack-size warning missing %q:\n%s", want, wPack)
+		}
+	}
+
+	// Exceeds both thresholds -> reports both.
+	wBoth := formatLargeRepoWarning(120_000, 2*1024*1024, entryLimit, packLimit)
+	if !strings.Contains(wBoth, "120000 tracked files") || !strings.Contains(wBoth, "size-pack 2.0 GiB") {
+		t.Fatalf("combined warning missing expected metrics:\n%s", wBoth)
+	}
+}

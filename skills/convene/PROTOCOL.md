@@ -72,31 +72,30 @@ In `code` (or `mixed` / `plan`) mode inside a git repository:
   - If the worktree is clean, the target is `HEAD`.
   - If the worktree is dirty (staged, unstaged, or untracked non-ignored files), `convene` snapshots the exact working tree into a commit using a temporary git index, without modifying the working tree, the real index, or `git stash list`.
   - The proposal header records `target_commit`, `target_ref`, `worktree`, `git_base` (defaults to the previous round's target commit, or the `HEAD` recorded when the session started, unless `--base` is passed), and `changed_files` across `git_base..target_commit`.
-- **Isolated peer verification**: Peers NEVER run destructive checkouts, builds, or edits in the lead's worktree. Use the following tiers in order:
-  1. **Temporary git worktree (preferred)**: Create a detached worktree at `target_commit` and remove it before posting:
-     ```sh
-     git -C <worktree> worktree add --detach /tmp/convene-wt-<id>-r<R> <target_commit>
-     # run repo gate, -race tests, real binary under timeout, old/new comparisons
-     git -C <worktree> worktree remove --force /tmp/convene-wt-<id>-r<R>
-     ```
-  2. **Peer sandbox blocks writes to the lead repo**: `git worktree add` writes to `<worktree>/.git/worktrees`, which fails when a peer's sandbox restricts writes to its own directory.
-     - First, inform the human and offer to grant write access to `<worktree>` for the session through your harness's approval or configuration mechanism.
-     - Otherwise, verify in a temporary shallow clone under `/tmp` that only reads from `<worktree>` (using `--depth 1` so large repositories do not copy full history on every round):
-       ```sh
-       git init /tmp/convene-wt-<id>-r<R>
-       git -C /tmp/convene-wt-<id>-r<R> fetch --depth 1 <worktree> <target_ref>
-       git -C /tmp/convene-wt-<id>-r<R> checkout --detach FETCH_HEAD
-       # For old-vs-new comparisons, also fetch git_base:
-       git -C /tmp/convene-wt-<id>-r<R> fetch --depth 1 <worktree> <git_base>
-       # Remove when done:
-       rm -rf /tmp/convene-wt-<id>-r<R>
-       ```
-  3. **Last resort (read-only inspection)**: If neither a worktree nor a `/tmp` clone can be built or tested, inspect the immutable target read-only directly from the lead's object store (never the lead's live working tree):
+- **Isolated peer verification**: Peers NEVER run destructive checkouts, builds, or edits in the lead's worktree. Use the following rules:
+  1. **Read-only by default (no worktree)**: For reading diffs and file context (and for plans, answers, docs, or non-behavioral changes), inspect the immutable target directly from the lead's object store (never the lead's live working tree):
      ```sh
      git -C <worktree> diff <git_base> <target_commit>
      git -C <worktree> show <target_commit>:<path>
      ```
-     and state explicitly in your review that no build or tests could be run.
+  2. **Single reusable session worktree (when execution is needed)**: Whenever a code change alters behavior and the repository has tests, a gate, or a binary to run (see Section 6 "Verify every claim by measurement"), executing those checks in a worktree remains expected. Create **one** worktree per peer for the entire session (keyed by room and peer ID so IDs do not collide across rooms), reuse it across rounds, and remove it at `leave` or `close`:
+     ```sh
+     # First time execution is needed:
+     git -C <worktree> worktree add --detach /tmp/convene-wt-<room>-<id> <target_commit>
+     # Subsequent rounds in the same session:
+     git -C /tmp/convene-wt-<room>-<id> checkout --detach <target_commit>
+     # On leave or close:
+     git -C <worktree> worktree remove --force /tmp/convene-wt-<room>-<id>
+     ```
+     If a crashed session left a stale registration behind, clean it up with `git -C <worktree> worktree prune`.
+  3. **Large repositories**: `convene join` warns when a repository exceeds `100,000` tracked files (from `.git/index`) or `1 GiB` `size-pack` (from `git count-objects -v`). Before creating a full worktree on such a repo, warn the human, or create a sparse worktree scoped to the directories of `changed_files`:
+     ```sh
+     git -C <worktree> worktree add --no-checkout --detach /tmp/convene-wt-<room>-<id> <target_commit>
+     git -C /tmp/convene-wt-<room>-<id> sparse-checkout set --cone <dirs-of-changed_files>
+     git -C /tmp/convene-wt-<room>-<id> checkout
+     ```
+     (On later rounds, update `sparse-checkout set --cone` if new directories appear before `checkout --detach <target_commit>`.)
+  4. **Peer sandbox blocks writes to the lead repo**: `git worktree add` writes to `<worktree>/.git/worktrees`, which fails when a peer's sandbox forbids writes to the lead repository. Ask the human to grant write access to `<worktree>` for the session through your harness's approval or configuration mechanism. Otherwise, stay read-only (`git diff` / `git show` against `<target_commit>`) and state explicitly in your review that no build or tests could be run.
 - `convene close` (and room archiving) automatically deletes `refs/convene/<room-id>/*`.
 
 ---

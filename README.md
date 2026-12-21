@@ -11,7 +11,7 @@ Spawning a one-shot subagent starts cold on every turn, discards context between
 - **Live context across rounds**: Every peer stays alive in its own terminal, keeps full context across revisions, and can take direct instructions from you at any time.
 - **Any mix of agents**: Run 1 `lead` + N `peers`, same vendor or mixed vendors. Peers can join before round 1, mid-round, or between turns, and leave cleanly whenever you like.
 - **Plans, code, and audited Q&A**: Arbitrate plans before coding, verify diffs by running tests and old-vs-new comparisons, or audit direct Q&A answers with no git repository at all.
-- **Immutable code targets**: Each code/plan proposal pins an immutable git commit (even for dirty working trees with untracked files, without touching your working tree, index, or stash list). Peers build and test inside their own isolated worktrees or shallow `/tmp` clones, never in the lead's tree.
+- **Immutable code targets**: Each code/plan proposal pins an immutable git commit (even for dirty working trees with untracked files, without touching your working tree, index, or stash list). Peers read diffs read-only via `git diff`/`git show` and, when executing builds or tests, reuse a single isolated session worktree (with sparse-checkout guidance and a `join` warning on large repos).
 - **Fast wakeups, zero token burn while idle**: Messages publish atomically under `flock` (`.tmp` + `rename`). Waiting happens outside the LLM in the Go binary (~200 ms poll using O(1) lock-free `stat` checks and incremental message caching).
 - **Two-stage deadlines**: Short pickup timeout (`3m` default) for absent peers, automatically promoted to a generous review timeout (`15m` default) the moment a peer picks up a round.
 - **Sticky across turns without runaway cost**: Stays active across follow-up prompts until closed, while trivial turns ("ok, commit", acknowledgments, "no review") post a silent `note` that never wakes sleeping peers.
@@ -26,7 +26,7 @@ You ---> Lead (Terminal 1) --proposal--> [ /tmp/convene-<uid>/rooms/<id> ]
              |                                   review     review
              |                                      v          v
          consensus                           Peer 1 (T2)  Peer 2 (T3)
-             |                               (isolated worktrees / clones)
+             |                         (read-only diff / session worktree)
              v
 You <--- validated answer + traceability line
 ```
@@ -113,7 +113,7 @@ Default `/tmp/convene-<uid>` writability:
 - **Claude Code (`2.1.353`)**: `/tmp` (`/private/tmp`) is writable under macOS Seatbelt sandbox; on restrictive Linux Bubblewrap setups, set `CONVENE_DIR` to a shared writable path.
 - **`pi` (`1.10.0`)**: Runs unsandboxed by default (`/tmp` writable).
 
-When a peer's sandbox blocks `git worktree add` against the lead's repository, `PROTOCOL.md` defines a read-only `--depth 1` clone fallback under `/tmp` (and read-only `git diff`/`git show` inspection as a last resort).
+When a peer's sandbox blocks `git worktree add` against the lead's repository, `PROTOCOL.md` instructs the peer to ask the human for write access for the session, or otherwise stay read-only (`git diff`/`git show` against the immutable target) and state in its review that no build or tests could be run. On large repositories (`> 100,000` tracked files or `size-pack > 1 GiB`), `convene join` warns before creating a full worktree and suggests a sparse worktree.
 
 See [skills/convene/PROTOCOL.md](skills/convene/PROTOCOL.md) for the full review discipline and harness wait matrix (Claude Code `run_in_background` with `--max-wait 0`, Antigravity async `run_command`, Codex waiter-subagent vs foreground fallback, and `pi`) and [docs/MANUAL_TEST_RECIPE.md](docs/MANUAL_TEST_RECIPE.md) for the end-to-end multi-harness verification recipe.
 

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bpineau/convene/internal/gitinfo"
 	"github.com/bpineau/convene/internal/msg"
 	"github.com/bpineau/convene/internal/room"
 	"github.com/bpineau/convene/internal/wait"
@@ -254,6 +255,13 @@ func runJoin(args []string, deps Deps) error {
 	outf(deps.Stdout, "You are %s (peer) in room %s (workspace: %s); pass --as %s%s to every convene command.\n",
 		res.Peer.ID, res.Meta.RoomID, res.Meta.Workspace, res.Peer.ID, sel)
 	outf(deps.Stdout, "Room dir: %s\n", r.Loc.RoomDir)
+	if r.Loc.IsGitRepo {
+		entries, _ := gitinfo.IndexEntryCount(r.Loc.Workspace)
+		packKiB, _ := gitinfo.PackSizeKiB(r.Loc.Workspace)
+		if warn := formatLargeRepoWarning(entries, packKiB, gitinfo.LargeIndexEntriesThreshold, gitinfo.LargePackThresholdKiB); warn != "" {
+			outf(deps.Stdout, "WARNING: %s\n", warn)
+		}
+	}
 	if res.CreatedWaiting {
 		outln(deps.Stdout, "Status: created room in waiting-for-lead state.")
 	} else if res.Meta.LeadID != "" {
@@ -935,4 +943,18 @@ func shellArg(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func formatLargeRepoWarning(entries uint32, sizePackKiB int64, entryLimit uint32, packLimitKiB int64) string {
+	var reasons []string
+	if entryLimit > 0 && entries > entryLimit {
+		reasons = append(reasons, fmt.Sprintf("%d tracked files", entries))
+	}
+	if packLimitKiB > 0 && sizePackKiB > packLimitKiB {
+		reasons = append(reasons, fmt.Sprintf("size-pack %.1f GiB", float64(sizePackKiB)/(1024*1024)))
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("large git repository (%s); warn the human before creating a full worktree, or use a sparse worktree (`git -C <worktree> worktree add --no-checkout --detach <wt> <target_commit> && git -C <wt> sparse-checkout set --cone <dirs-of-changed_files> && git -C <wt> checkout`).", strings.Join(reasons, ", "))
 }

@@ -138,3 +138,58 @@ func TestCaptureSnapshotCleanDirtyAndCleanup(t *testing.T) {
 		t.Fatalf("expected empty refs after cleanup, got:\n%s", refs)
 	}
 }
+
+func TestIndexEntryCountAndPackSize(t *testing.T) {
+	repo := initTestRepo(t)
+	n, err := IndexEntryCount(repo)
+	if err != nil || n != 1 {
+		t.Fatalf("IndexEntryCount initial = %d, err=%v; want 1", n, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("b\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "c.txt"), []byte("c\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", "-A")
+	run(t, repo, "git", "commit", "-m", "more")
+
+	n, err = IndexEntryCount(repo)
+	if err != nil || n != 3 {
+		t.Fatalf("IndexEntryCount after add = %d, err=%v; want 3", n, err)
+	}
+
+	// Linked worktree also resolves its own index accurately.
+	wt := filepath.Join(t.TempDir(), "wt")
+	run(t, repo, "git", "worktree", "add", "--detach", wt, "HEAD")
+	defer func() {
+		_ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", wt).Run()
+	}()
+	nWT, err := IndexEntryCount(wt)
+	if err != nil || nWT != 3 {
+		t.Fatalf("IndexEntryCount linked worktree = %d, err=%v; want 3", nWT, err)
+	}
+
+	// Invalid header returns error.
+	badIdx := filepath.Join(t.TempDir(), "bad")
+	if err := os.WriteFile(badIdx, []byte("NOPE00000000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadIndexEntryCount(badIdx); err == nil {
+		t.Fatal("expected error on non-DIRC index header")
+	}
+
+	// ParseCountObjectsSizePackKiB parses KiB values accurately.
+	sample := "count: 0\nsize: 0\nin-pack: 205288\npacks: 1\nsize-pack: 1572864\n"
+	if got := ParseCountObjectsSizePackKiB(sample); got != 1572864 {
+		t.Fatalf("ParseCountObjectsSizePackKiB = %d, want 1572864", got)
+	}
+
+	// Real git gc packs objects and PackSizeKiB succeeds.
+	run(t, repo, "git", "gc", "-q")
+	packKiB, err := PackSizeKiB(repo)
+	if err != nil || packKiB < 1 {
+		t.Fatalf("PackSizeKiB after git gc = %d, err=%v; want >= 1", packKiB, err)
+	}
+}
