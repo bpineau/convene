@@ -1,0 +1,103 @@
+package cli
+
+import (
+	"bytes"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestCLIEndToEndWorkflowAndSupersededExitCode(t *testing.T) {
+	roomDir := filepath.Join(t.TempDir(), "room")
+	ws := t.TempDir()
+	skillDest := filepath.Join(t.TempDir(), "installed-skill")
+	sfs := fstest.MapFS{
+		"SKILL.md":    &fstest.MapFile{Data: []byte("# Skill\n")},
+		"PROTOCOL.md": &fstest.MapFile{Data: []byte("# Protocol\n")},
+	}
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			SkillFS: sfs,
+			Stdin:   strings.NewReader(""),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// install-skill
+	code, out, errOut := runCLI("install-skill", "--dest", skillDest)
+	if code != 0 || !strings.Contains(out, skillDest) {
+		t.Fatalf("install-skill code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// start
+	code, out, errOut = runCLI("start", "-C", ws, "--dir", roomDir, "--model", "claude-opus-4.6", "--topic", "demo")
+	if code != 0 {
+		t.Fatalf("start failed: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(out, "You are claude-opus-4-6-1 (lead)") {
+		t.Fatalf("missing compaction identity line in start output: %q", out)
+	}
+
+	// join
+	code, out, errOut = runCLI("join", "-C", ws, "--dir", roomDir, "--model", "gpt-5.4", "--effort", "xhigh", "--focus", "concurrency")
+	if code != 0 {
+		t.Fatalf("join failed: %d %s %s", code, out, errOut)
+	}
+	if !strings.Contains(out, "You are gpt-5-4-xhigh-1 (peer)") {
+		t.Fatalf("missing compaction identity line in join output: %q", out)
+	}
+
+	// post proposal round 1
+	code, out, errOut = runCLI("post", "-C", ws, "--dir", roomDir, "--as", "claude-opus-4-6-1", "--kind", "proposal", "--mode", "answer", "-m", "Draft answer v1")
+	if code != 0 {
+		t.Fatalf("post proposal r1 failed: %d %s %s", code, out, errOut)
+	}
+
+	// peer reads round 1 (marks reviewing round 1)
+	code, out, errOut = runCLI("read", "-C", ws, "--dir", roomDir, "--as", "gpt-5-4-xhigh-1")
+	if code != 0 || !strings.Contains(out, "Draft answer v1") {
+		t.Fatalf("peer read failed: %d %s %s", code, out, errOut)
+	}
+
+	// lead supersedes with round 2
+	code, out, errOut = runCLI("post", "-C", ws, "--dir", roomDir, "--as", "claude-opus-4-6-1", "--kind", "proposal", "--mode", "answer", "-m", "Draft answer v2")
+	if code != 0 {
+		t.Fatalf("post proposal r2 failed: %d %s %s", code, out, errOut)
+	}
+
+	// peer tries to submit stale review -> exit code 2 + warning + v2 printed
+	code, out, errOut = runCLI("post", "-C", ws, "--dir", roomDir, "--as", "gpt-5-4-xhigh-1", "--kind", "review", "--verdict", "approve", "-m", "stale ok")
+	if code != 2 || !strings.Contains(out, "superseded") || !strings.Contains(out, "Draft answer v2") {
+		t.Fatalf("expected superseded exit code 2, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// peer now reviews round 2 cleanly
+	code, out, errOut = runCLI("post", "-C", ws, "--dir", roomDir, "--as", "gpt-5-4-xhigh-1", "--kind", "review", "--verdict", "approve", "-m", "verified v2")
+	if code != 0 {
+		t.Fatalf("post review r2 failed: %d %s %s", code, out, errOut)
+	}
+
+	// status shows focus and last_action
+	code, out, errOut = runCLI("status", "-C", ws, "--dir", roomDir)
+	if code != 0 || !strings.Contains(out, "focus:       concurrency") || !strings.Contains(out, "last_action:") {
+		t.Fatalf("status output missing focus/last_action: %d %s %s", code, out, errOut)
+	}
+
+	// final emits traceability footer
+	code, out, errOut = runCLI("post", "-C", ws, "--dir", roomDir, "--as", "claude-opus-4-6-1", "--kind", "final", "-m", "Final validated answer v2")
+	if code != 0 || !strings.Contains(out, "Traceability: [convene] round 2 (consensus) | approved: gpt-5-4-xhigh-1") {
+		t.Fatalf("final output missing traceability: %d %s %s", code, out, errOut)
+	}
+
+	// close
+	code, out, errOut = runCLI("close", "-C", ws, "--dir", roomDir, "--as", "claude-opus-4-6-1", "-m", "done")
+	if code != 0 {
+		t.Fatalf("close failed: %d %s %s", code, out, errOut)
+	}
+}

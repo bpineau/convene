@@ -1,0 +1,306 @@
+package room
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bpineau/convene/internal/msg"
+)
+
+func TestDefaultBaseDirUsesHardcodedTmpOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only check")
+	}
+	t.Setenv("CONVENE_DIR", "")
+	t.Setenv("TMPDIR", "/var/folders/fake-per-session/T")
+	got := DefaultBaseDir()
+	if !strings.HasPrefix(got, "/tmp/convene-") {
+		t.Fatalf("DefaultBaseDir() = %q, want prefix /tmp/convene- (must ignore TMPDIR)", got)
+	}
+}
+
+func TestResolveSharesRoomAcrossGitWorktrees(t *testing.T) {
+	t.Setenv("CONVENE_DIR", t.TempDir())
+	repo := t.TempDir()
+	runCmd(t, repo, "git", "init")
+	runCmd(t, repo, "git", "config", "user.name", "Test")
+	runCmd(t, repo, "git", "config", "user.email", "test@local")
+	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("hi\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, repo, "git", "add", "-A")
+	runCmd(t, repo, "git", "commit", "-m", "init")
+
+	wt := filepath.Join(t.TempDir(), "wt-peer")
+	runCmd(t, repo, "git", "worktree", "add", "--detach", wt, "HEAD")
+	defer func() {
+		_ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", wt).Run()
+	}()
+
+	rMain, err := Resolve(LocateOpts{Workspace: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rWT, err := Resolve(LocateOpts{Workspace: wt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rMain.Loc.RoomID != rWT.Loc.RoomID || rMain.Loc.RoomDir != rWT.Loc.RoomDir {
+		t.Fatalf("worktrees resolved to different rooms: main=%+v wt=%+v", rMain.Loc, rWT.Loc)
+	}
+}
+
+func TestAllocateIDOptionalEffortAndDeduplication(t *testing.T) {
+	var peers []Peer
+	id1 := allocateID(peers, "claude", "claude-opus-4.6", "")
+	if id1 != "claude-opus-4-6-1" {
+		t.Fatalf("id1 = %q, want claude-opus-4-6-1", id1)
+	}
+	peers = append(peers, Peer{ID: id1})
+	id2 := allocateID(peers, "claude", "claude-opus-4.6", "")
+	if id2 != "claude-opus-4-6-2" {
+		t.Fatalf("id2 = %q, want claude-opus-4-6-2", id2)
+	}
+	id3 := allocateID(peers, "codex", "gpt-5.4", "xhigh")
+	if id3 != "codex-gpt-5-4-xhigh-1" {
+		t.Fatalf("id3 = %q, want codex-gpt-5-4-xhigh-1", id3)
+	}
+}
+
+func TestEarlyPeerJoinThenLeadClaimsRoom(t *testing.T) {
+	r := newTestRoom(t)
+	joinRes, err := r.Join(JoinOpts{Model: "gpt-5.4", Focus: "edge cases"})
+	if err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if !joinRes.CreatedWaiting || joinRes.Meta.Status != StatusWaitingForLead {
+		t.Fatalf("expected waiting-for-lead room, got %+v", joinRes.Meta)
+	}
+
+	startRes, err := r.Start(StartOpts{Model: "claude-opus-4.6", Topic: "refactor"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !startRes.ClaimedWaiting {
+		t.Fatalf("expected Start to claim waiting room")
+	}
+	if len(startRes.ExistingPeers) != 1 || startRes.ExistingPeers[0].ID != joinRes.Peer.ID {
+		t.Fatalf("expected existing peer %s, got %+v", joinRes.Peer.ID, startRes.ExistingPeers)
+	}
+}
+
+func TestAbandonedRoomDetectionOnJoinAndStart(t *testing.T) {
+	r := newTestRoom(t)
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	_, err := r.Start(StartOpts{
+		Model: "claude-opus-4.6",
+		Now:   func() time.Time { return t0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tLate := t0.Add(5 * time.Hour)
+	// Join refuses abandoned room by default.
+	_, err = r.Join(JoinOpts{
+		Model:        "gpt-5.4",
+		AbandonAfter: 4 * time.Hour,
+		Now:          func() time.Time { return tLate },
+	})
+	if !errors.Is(err, ErrRoomAbandoned) {
+		t.Fatalf("expected ErrRoomAbandoned, got %v", err)
+	}
+
+	// Start notices and archives abandoned room, starting fresh at seq 1.
+	startRes, err := r.Start(StartOpts{
+		Model:        "gemini-2.5-pro",
+		AbandonAfter: 4 * time.Hour,
+		Now:          func() time.Time { return tLate },
+	})
+	if err != nil {
+		t.Fatalf("Start on abandoned room: %v", err)
+	}
+	if !strings.Contains(startRes.ArchivedNotice, "abandoned") {
+		t.Fatalf("expected archived abandoned notice, got %q", startRes.ArchivedNotice)
+	}
+	if startRes.Meta.NextSeq != 2 {
+		t.Fatalf("expected fresh room NextSeq=2, got %d", startRes.Meta.NextSeq)
+	}
+}
+
+func TestSupersededRoundReviewWarning(t *testing.T) {
+	r := newTestRoom(t)
+	sRes, err := r.Start(StartOpts{Model: "claude-opus-4.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lead posts round 1.
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "round 1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Peer joins and automatically picks up round 1 (ReviewingRound=1).
+	jRes, err := r.Join(JoinOpts{Model: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jRes.Peer.ReviewingRound != 1 {
+		t.Fatalf("expected ReviewingRound=1, got %d", jRes.Peer.ReviewingRound)
+	}
+	// Lead supersedes round 1 with round 2 before peer responds.
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "round 2"}); err != nil {
+		t.Fatal(err)
+	}
+	// Peer attempts to submit its review (still thinking it's on round 1).
+	_, err = r.Post(PostOpts{As: jRes.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictApprove, Body: "looks good"})
+	var supErr *SupersededError
+	if !errors.As(err, &supErr) {
+		t.Fatalf("expected SupersededError, got %v", err)
+	}
+	if supErr.AttemptedRound != 1 || supErr.CurrentRound != 2 {
+		t.Fatalf("unexpected SupersededError: %+v", supErr)
+	}
+	// Now peer has been updated to ReviewingRound=2 and can post a valid review for round 2.
+	if _, err := r.Post(PostOpts{As: jRes.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictApprove, Body: "r2 ok"}); err != nil {
+		t.Fatalf("second review after catching up failed: %v", err)
+	}
+}
+
+func TestCatchUpSkipsAncientHistory(t *testing.T) {
+	r := newTestRoom(t)
+	sRes, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(JoinOpts{Model: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Round 1 + final
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(PostOpts{As: p1.Peer.ID, Kind: msg.KindReview, Verdict: msg.VerdictApprove, Round: 1, Body: "r1 ok"}); err != nil {
+		t.Fatal(err)
+	}
+	f1, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindFinal, Body: "r1 final"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Round 2 open
+	p2Prop, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "r2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Late peer joins on round 2: should only receive final #1 + proposal #2, NOT round 1 proposal/review.
+	late, err := r.Join(JoinOpts{Model: "gemini"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(late.CatchUpMessages) != 2 {
+		t.Fatalf("expected 2 catch-up messages (final1 + prop2), got %d: %+v", len(late.CatchUpMessages), late.CatchUpMessages)
+	}
+	if late.CatchUpMessages[0].Seq != f1.Message.Seq || late.CatchUpMessages[1].Seq != p2Prop.Message.Seq {
+		t.Fatalf("unexpected catch-up seqs: %d, %d", late.CatchUpMessages[0].Seq, late.CatchUpMessages[1].Seq)
+	}
+}
+
+func TestConcurrentJoinAndPostRaceFree(t *testing.T) {
+	r := newTestRoom(t)
+	sRes, err := r.Start(StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModeAnswer, Body: "concurrent test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	const nPeers = 8
+	var wg sync.WaitGroup
+	peerIDs := make([]string, nPeers)
+	errs := make([]error, nPeers)
+
+	for i := 0; i < nPeers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			jRes, err := r.Join(JoinOpts{Model: "codex"})
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			peerIDs[idx] = jRes.Peer.ID
+			if _, err := r.Post(PostOpts{
+				As:      jRes.Peer.ID,
+				Kind:    msg.KindReview,
+				Verdict: msg.VerdictApprove,
+				Body:    fmt.Sprintf("approved by worker %d", idx),
+			}); err != nil {
+				errs[idx] = err
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	seenIDs := make(map[string]bool)
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d failed: %v", i, err)
+		}
+		if seenIDs[peerIDs[i]] {
+			t.Fatalf("duplicate peer ID allocated: %s", peerIDs[i])
+		}
+		seenIDs[peerIDs[i]] = true
+	}
+
+	meta, peers, msgs, err := r.SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(peers) != nPeers+1 {
+		t.Fatalf("expected %d peers+lead, got %d", nPeers+1, len(peers))
+	}
+	// Expected messages: 1 start join + 1 proposal + nPeers joins + nPeers reviews.
+	wantMsgs := 2 + 2*nPeers
+	if len(msgs) != wantMsgs {
+		t.Fatalf("expected %d messages, got %d", wantMsgs, len(msgs))
+	}
+	for i, m := range msgs {
+		if m.Seq != i+1 {
+			t.Fatalf("non-monotonic sequence at index %d: got %d", i, m.Seq)
+		}
+	}
+	summary := ComputeRoundSummary(meta, peers, msgs)
+	if len(summary.Approved) != nPeers {
+		t.Fatalf("expected %d approved verdicts, got %d", nPeers, len(summary.Approved))
+	}
+}
+
+func newTestRoom(t *testing.T) *Room {
+	t.Helper()
+	r, err := Resolve(LocateOpts{
+		Workspace: t.TempDir(),
+		Dir:       filepath.Join(t.TempDir(), "room"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func runCmd(t *testing.T, dir, name string, args ...string) {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, string(out))
+	}
+}
