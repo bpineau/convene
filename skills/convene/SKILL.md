@@ -1,6 +1,6 @@
 ---
 name: convene
-description: Live peer review across AI agent terminals (Claude Code, Codex, Antigravity/Gemini, pi) via the convene CLI. Use when the user asks to start convene, invite peers, join convene as a peer/reviewer, debate or audit code or an answer across terminal sessions, or end/close a convene session.
+description: Live peer review across AI agent terminals (Claude Code, Codex, Antigravity, pi) via the convene CLI. Use when the user asks to start convene, invite peers, join convene as a peer/reviewer, debate or audit code or an answer across terminal sessions, or end/close a convene session.
 ---
 
 # Convene
@@ -14,7 +14,7 @@ Read `PROTOCOL.md` in this skill directory in full before acting: it is the cont
   2. Remember the printed identity line (`You are <id> (lead) in room <room>; pass --as <id> [-C <workspace>|--room <name>] to every convene command.`). Keep any `-C` or `--room` selector on every subsequent `convene` command.
   3. Prepare your self-contained proposal (include prior conversation context on round 1) and post it with `convene post --as <id> --kind proposal --mode <plan|code|answer|mixed> [--base <ref>] --file <tmp-draft> --rm-file` (or `-m`). `--mode` is required for every proposal. If your work was already committed before `convene start`, pass `--base <commit-before-work>` so peers see `git_base` and `changed_files`.
   4. Do NOT edit the working tree while a code round is open.
-  5. Wait for peers with `convene wait --as <id>` (using your harness's wait method from `PROTOCOL.md` Section 9: background tool call on Claude Code/Antigravity with a 1-line waiting status; blocking foreground call on `pi`/Gemini CLI, NEVER shell `&`).
+  5. Wait for peers with `convene wait --as <id>` (using your harness's wait method from `PROTOCOL.md` Section 9: background tool call on Claude Code/Antigravity with a 1-line waiting status; blocking foreground call on `pi` / Codex fallback, NEVER shell `&`).
   6. Incorporate substantive feedback into a new round (`proposal`), or once approved (or advance-approved for mechanical fixes), post `convene post --as <id> --kind final ...` and deliver the final validated answer to the human ending with the printed traceability line.
   7. Stay in convene mode across subsequent human turns until the human closes it (`convene close --as <id>`). Use a silent `note` (no `--to`) for non-substantive turns ("ok, commit", acknowledgments, clarifying questions, or "no review").
 
@@ -27,7 +27,7 @@ Read `PROTOCOL.md` in this skill directory in full before acting: it is the cont
   6. Submit `convene post --as <id> --kind review --verdict <approve|changes-requested|abstain> --file <tmp-review> --rm-file` (use `--file ... --rm-file` for multi-line markdown or backticks; `-m` only for short plain text). If exit code is 2 (round superseded), re-review against the printed new proposal.
   7. Wait for the next event using your harness's method from `PROTOCOL.md` Section 9:
      - **Background-capable harnesses (Claude Code, Antigravity)**: start background `convene wait --as <id> --max-wait 0` and end your turn with a 1-line waiting status.
-     - **Foreground harnesses (`pi`, Gemini CLI, Codex fallback)**: run `convene wait --as <id> --max-wait 0 --progress 60s` **in the foreground** (or `--max-wait 4m --progress 60s` on bounded tools, immediately re-running on `still-waiting`). **NEVER** background `convene wait` with shell `&` or `nohup`, and do NOT invent short `--max-wait` caps and give up waiting.
+     - **Foreground harnesses (`pi`, Codex fallback)**: run `convene wait --as <id> --max-wait 0 --progress 60s` **in the foreground** (or `--max-wait 4m --progress 60s` on bounded tools, immediately re-running on `still-waiting`). **NEVER** background `convene wait` with shell `&` or `nohup`, and do NOT invent short `--max-wait` caps and give up waiting.
      A `final` message only closes the current round, NOT the room; keep waiting until `event: closed` or the human asks you to leave. On `event: closed` or after `convene leave --as <id>`, remove your session worktree (`git -C <worktree> worktree remove --force /tmp/convene-wt-<room>-<id>`) if you created one, and do NOT re-arm `convene wait`.
 
 ## Quick Reference (CLI)

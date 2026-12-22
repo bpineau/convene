@@ -151,7 +151,7 @@ func runStart(args []string, deps Deps) error {
 	var pickupTimeout, reviewTimeout, abandonAfter time.Duration
 	var maxRounds int
 	var force bool
-	fs.StringVar(&agent, "agent", "", "agent harness or vendor (e.g. claude, codex, gemini, pi)")
+	fs.StringVar(&agent, "agent", "", "agent harness or vendor (e.g. claude, codex, agy, pi)")
 	fs.StringVar(&model, "model", "", "model name/version (e.g. claude-opus-4.6, gpt-5.4)")
 	fs.StringVar(&effort, "effort", "", "optional reasoning effort level (omitted if unknown)")
 	fs.StringVar(&topic, "topic", "", "short description of the session topic")
@@ -220,7 +220,7 @@ func runJoin(args []string, deps Deps) error {
 	var agent, model, effort, focus string
 	var abandonAfter time.Duration
 	var rejoinAbandoned bool
-	fs.StringVar(&agent, "agent", "", "agent harness or vendor (e.g. claude, codex, gemini, pi)")
+	fs.StringVar(&agent, "agent", "", "agent harness or vendor (e.g. claude, codex, agy, pi)")
 	fs.StringVar(&model, "model", "", "model name/version (e.g. claude-opus-4.6, gpt-5.4)")
 	fs.StringVar(&effort, "effort", "", "optional reasoning effort level (omitted if unknown)")
 	fs.StringVar(&focus, "focus", "", "optional focus or human instruction for this peer")
@@ -833,7 +833,7 @@ func runInstallSkill(args []string, deps Deps) error {
 			"pi":     filepath.Join(home, ".pi", "agent", "skills", "convene"),
 		}
 		if arg == "all" {
-			// Codex, Antigravity/Gemini, and pi all discover ~/.agents/skills;
+			// Codex, Antigravity, and pi all discover ~/.agents/skills;
 			// installing claude + agents avoids duplicate-skill warnings.
 			// Keep codex and pi as explicit targets for setups that do not scan ~/.agents/skills.
 			targets = []string{targetMap["claude"], targetMap["agents"]}
