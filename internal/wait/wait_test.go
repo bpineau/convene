@@ -2,6 +2,7 @@ package wait
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -459,5 +460,142 @@ func TestPeerWaitStatusReflectsReviewingAfterPickup(t *testing.T) {
 	}
 	if strings.Contains(res.StatusLine, "not-picked-up="+p1.Peer.ID) {
 		t.Fatalf("StatusLine should not show peer as not-picked-up after delivery: %q", res.StatusLine)
+	}
+}
+
+func TestDeliverFailureDoesNotCommitPeerCursorOrReviewing(t *testing.T) {
+	r := newWaitTestRoom(t)
+	sRes, err := r.Start(room.StartOpts{Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(room.JoinOpts{Model: "qwen4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialCursor := p1.Peer.Cursor
+
+	if _, err := r.Post(room.PostOpts{As: sRes.Lead.ID, Kind: msg.KindProposal, Mode: msg.ModePlan, Body: "plan r1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an orphaned background wait whose stdout pipe is broken.
+	brokenPipe := errors.New("write stdout: broken pipe")
+	_, err = Run(context.Background(), r, Options{
+		As:           p1.Peer.ID,
+		PollInterval: 10 * time.Millisecond,
+		Deliver: func(Result) error {
+			return brokenPipe
+		},
+	})
+	if !errors.Is(err, brokenPipe) {
+		t.Fatalf("expected broken pipe error, got %v", err)
+	}
+
+	// Peer state MUST remain untouched so the real foreground session can still receive round 1.
+	_, peers, _, err := r.SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPeer, ok := findPeer(peers, p1.Peer.ID)
+	if !ok {
+		t.Fatalf("peer %s disappeared", p1.Peer.ID)
+	}
+	if gotPeer.Cursor != initialCursor || gotPeer.ReviewingRound != 0 {
+		t.Fatalf("failed delivery mutated peer state: cursor=%d (want %d), reviewing_round=%d (want 0)",
+			gotPeer.Cursor, initialCursor, gotPeer.ReviewingRound)
+	}
+
+	// Subsequent healthy wait MUST receive round 1 and commit reviewing + cursor.
+	res, err := Run(context.Background(), r, Options{
+		As:           p1.Peer.ID,
+		PollInterval: 10 * time.Millisecond,
+		Deliver:      func(Result) error { return nil },
+	})
+	if err != nil || res.Event != EventProposal || res.Round != 1 {
+		t.Fatalf("healthy wait failed: res=%+v err=%v", res, err)
+	}
+	_, peers, _, err = r.SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPeer, _ = findPeer(peers, p1.Peer.ID)
+	if gotPeer.ReviewingRound != 1 || gotPeer.Cursor <= initialCursor {
+		t.Fatalf("healthy delivery did not commit peer state: %+v", gotPeer)
+	}
+}
+
+func TestRevivingStalePeerGivesFreshReviewWindow(t *testing.T) {
+	r := newWaitTestRoom(t)
+	baseTime := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	now := baseTime
+	nowFn := func() time.Time { return now }
+
+	sRes, err := r.Start(room.StartOpts{
+		Model:         "claude",
+		PickupTimeout: 3 * time.Minute,
+		ReviewTimeout: 10 * time.Minute,
+		Now:           nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := r.Join(room.JoinOpts{Model: "qwen4", Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Post(room.PostOpts{
+		As:   sRes.Lead.ID,
+		Kind: msg.KindProposal,
+		Mode: msg.ModePlan,
+		Body: "plan r1",
+		Now:  nowFn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer picks up at t=0, then misses the 10m review deadline at t=11m.
+	if _, err := r.MarkReviewing(p1.Peer.ID, 1, 3, now); err != nil {
+		t.Fatal(err)
+	}
+	now = baseTime.Add(11 * time.Minute)
+	if _, err := r.MarkStale([]string{p1.Peer.ID}, 1, "review timeout 10m0s", now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer revives at t=12m by re-reading round 1.
+	now = baseTime.Add(12 * time.Minute)
+	revived, err := r.MarkReviewing(p1.Peer.ID, 1, 3, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revived.Status != room.PeerActive || !revived.LastRoundActivityAt.Equal(now) {
+		t.Fatalf("expected active peer with refreshed LastRoundActivityAt=%v, got %+v", now, revived)
+	}
+
+	// At t=13m (1m after revival, 13m after original PickedUpAt), lead wait MUST NOT immediately re-stale the peer.
+	now = baseTime.Add(13 * time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	res, err := Run(ctx, r, Options{
+		As:            sRes.Lead.ID,
+		PickupTimeout: 3 * time.Minute,
+		ReviewTimeout: 10 * time.Minute,
+		PollInterval:  10 * time.Millisecond,
+		Now:           func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Event != EventInterrupted {
+		t.Fatalf("expected lead to keep waiting (EventInterrupted on ctx timeout), got %+v", res)
+	}
+	_, peers, _, err := r.SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPeer, _ := findPeer(peers, p1.Peer.ID)
+	if gotPeer.Status != room.PeerActive {
+		t.Fatalf("revived peer should stay active within fresh review window, got %+v", gotPeer)
 	}
 }

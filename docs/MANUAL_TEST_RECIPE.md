@@ -83,7 +83,7 @@ Verify each harness's default sandbox can access the shared room path:
 3. In **Pane 3 (agy)**:
    > "Leave convene now."
    - `agy` runs `convene leave --as <id>`.
-   - Verify Lead unblocks IMMEDIATELY (no 3m or 15m wait!) and completes Round 3 using Codex's approval.
+   - Verify Lead unblocks IMMEDIATELY (no 3m or 1h wait!) and completes Round 3 using Codex's approval.
 
 ---
 

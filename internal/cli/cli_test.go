@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -430,5 +431,81 @@ func TestFormatLargeRepoWarning(t *testing.T) {
 	wBoth := formatLargeRepoWarning(120_000, 2*1024*1024, entryLimit, packLimit)
 	if !strings.Contains(wBoth, "120000 tracked files") || !strings.Contains(wBoth, "size-pack 2.0 GiB") {
 		t.Fatalf("combined warning missing expected metrics:\n%s", wBoth)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestStatusAsFlagEmptyReadJSONAndBrokenPipeWait(t *testing.T) {
+	roomDir := filepath.Join(t.TempDir(), "room")
+	ws := t.TempDir()
+
+	runCLI := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Run(args, Deps{
+			Version: "test",
+			Stdin:   strings.NewReader(""),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, e := runCLI("start", "-C", ws, "--dir", roomDir, "--model", "claude"); code != 0 {
+		t.Fatalf("start: %s", e)
+	}
+	if code, _, e := runCLI("join", "-C", ws, "--dir", roomDir, "--model", "qwen4"); code != 0 {
+		t.Fatalf("join: %s", e)
+	}
+
+	// status accepts --as <id> for consistency with other commands, and rejects invalid IDs.
+	code, out, errOut := runCLI("status", "-C", ws, "--dir", roomDir, "--as", "qwen4-1")
+	if code != 0 || !strings.Contains(out, "qwen4-1") {
+		t.Fatalf("status --as failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, _, errOut = runCLI("status", "-C", ws, "--dir", roomDir, "--as", "../bad")
+	if code == 0 || !strings.Contains(errOut, "invalid participant ID") {
+		t.Fatalf("expected invalid participant ID error on status --as, got code=%d err=%q", code, errOut)
+	}
+
+	// Empty read --json returns [] (never null).
+	code, out, errOut = runCLI("read", "-C", ws, "--dir", roomDir, "--as", "qwen4-1", "--json")
+	if code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("expected empty JSON array [], got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Post proposal, read it once, then re-read with --as (no scope flag) -> clear unread hint.
+	if code, _, e := runCLI("post", "-C", ws, "--dir", roomDir, "--as", "claude-1", "--kind", "proposal", "--mode", "plan", "-m", "plan r1"); code != 0 {
+		t.Fatalf("proposal r1: %s", e)
+	}
+	if code, _, e := runCLI("read", "-C", ws, "--dir", roomDir, "--as", "qwen4-1"); code != 0 {
+		t.Fatalf("read r1: %s", e)
+	}
+	code, out, errOut = runCLI("read", "-C", ws, "--dir", roomDir, "--as", "qwen4-1")
+	if code != 0 || !strings.Contains(out, "no unread messages") || !strings.Contains(out, "--round 1") {
+		t.Fatalf("expected helpful unread hint, got code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Open round 2 and run `convene wait` with a failing stdout (broken pipe).
+	if code, _, e := runCLI("post", "-C", ws, "--dir", roomDir, "--as", "claude-1", "--kind", "proposal", "--mode", "plan", "-m", "plan r2"); code != 0 {
+		t.Fatalf("proposal r2: %s", e)
+	}
+	var errBuf bytes.Buffer
+	code = Run([]string{"wait", "-C", ws, "--dir", roomDir, "--as", "qwen4-1"}, Deps{
+		Version: "test",
+		Stdin:   strings.NewReader(""),
+		Stdout:  failingWriter{err: errors.New("broken pipe")},
+		Stderr:  &errBuf,
+	})
+	if code == 0 {
+		t.Fatalf("expected non-zero exit when wait stdout fails")
+	}
+
+	// A healthy wait afterwards MUST still receive round 2!
+	code, out, errOut = runCLI("wait", "-C", ws, "--dir", roomDir, "--as", "qwen4-1")
+	if code != 0 || !strings.Contains(out, "event: proposal") || !strings.Contains(out, "plan r2") {
+		t.Fatalf("expected healthy wait to still receive round 2, got code=%d out=%q err=%q", code, out, errOut)
 	}
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -401,7 +402,7 @@ func runWait(args []string, deps Deps) error {
 	fs.IntVar(&after, "after", 0, "optional sequence cursor override")
 	fs.IntVar(&minPeers, "min-peers", 1, "minimum active peers required before completing a round (lead)")
 	fs.DurationVar(&pickupTimeout, "pickup-timeout", 0, "override room pickup timeout (default from room: 3m)")
-	fs.DurationVar(&reviewTimeout, "review-timeout", 0, "override room review timeout (default from room: 15m)")
+	fs.DurationVar(&reviewTimeout, "review-timeout", 0, "override room review timeout (default from room: 1h)")
 	fs.DurationVar(&maxWait, "max-wait", 0, "per-command wait budget (0 = no idle timeout; use e.g. 9m or 4m for bounded tool timeouts)")
 	fs.DurationVar(&progressInterval, "progress", 0, "optional interval to print 1-line status updates to stderr while waiting")
 	if err := fs.Parse(args); err != nil {
@@ -416,7 +417,7 @@ func runWait(args []string, deps Deps) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	res, err := wait.Run(ctx, r, wait.Options{
+	_, err = wait.Run(ctx, r, wait.Options{
 		As:               asID,
 		After:            after,
 		MinPeers:         minPeers,
@@ -427,35 +428,42 @@ func runWait(args []string, deps Deps) error {
 		OnProgress: func(line string) {
 			outf(deps.Stderr, "[convene] %s\n", line)
 		},
+		Deliver: func(res wait.Result) error {
+			return writeWaitResult(deps.Stdout, res, cf.asJSON)
+		},
 	})
-	if err != nil {
-		return err
-	}
+	return err
+}
 
-	if cf.asJSON {
-		return writeJSON(deps.Stdout, res)
-	}
-
-	outf(deps.Stdout, "event: %s\n", res.Event)
-	if res.Round > 0 {
-		outf(deps.Stdout, "round: %d\n", res.Round)
-	}
-	if res.StatusLine != "" {
-		outf(deps.Stdout, "status: %s\n", res.StatusLine)
-	}
-	if res.Reason != "" {
-		outf(deps.Stdout, "reason: %s\n", res.Reason)
-	}
-	if len(res.TimedOutPeers) > 0 {
-		outf(deps.Stdout, "timed_out_peers: %s\n", strings.Join(res.TimedOutPeers, ", "))
-	}
-	if len(res.Messages) > 0 {
-		outln(deps.Stdout, "")
-		for _, m := range res.Messages {
-			printMessagePlain(deps.Stdout, m)
+func writeWaitResult(w io.Writer, res wait.Result, asJSON bool) error {
+	var buf bytes.Buffer
+	if asJSON {
+		if err := writeJSON(&buf, res); err != nil {
+			return err
+		}
+	} else {
+		outf(&buf, "event: %s\n", res.Event)
+		if res.Round > 0 {
+			outf(&buf, "round: %d\n", res.Round)
+		}
+		if res.StatusLine != "" {
+			outf(&buf, "status: %s\n", res.StatusLine)
+		}
+		if res.Reason != "" {
+			outf(&buf, "reason: %s\n", res.Reason)
+		}
+		if len(res.TimedOutPeers) > 0 {
+			outf(&buf, "timed_out_peers: %s\n", strings.Join(res.TimedOutPeers, ", "))
+		}
+		if len(res.Messages) > 0 {
+			outln(&buf, "")
+			for _, m := range res.Messages {
+				printMessagePlain(&buf, m)
+			}
 		}
 	}
-	return nil
+	_, err := w.Write(buf.Bytes())
+	return err
 }
 
 func runRead(args []string, deps Deps) error {
@@ -502,6 +510,7 @@ func runRead(args []string, deps Deps) error {
 		}
 	}
 
+	unreadMode := false
 	var selected []msg.Message
 	switch {
 	case all:
@@ -521,6 +530,7 @@ func runRead(args []string, deps Deps) error {
 	case catchup:
 		selected = room.SelectCatchUp(meta, allMsgs, asID)
 	case unread || caller != nil:
+		unreadMode = true
 		cursor := 0
 		if caller != nil {
 			cursor = caller.Cursor
@@ -554,9 +564,21 @@ func runRead(args []string, deps Deps) error {
 	}
 
 	if cf.asJSON {
+		if selected == nil {
+			selected = []msg.Message{}
+		}
 		return writeJSON(deps.Stdout, selected)
 	}
 	if len(selected) == 0 {
+		if unreadMode && caller != nil {
+			if meta.CurrentRound > 0 {
+				outf(deps.Stdout, "(no unread messages; cursor is at #%04d, round %d - pass --round %d or --catchup to re-read)\n",
+					caller.Cursor, meta.CurrentRound, meta.CurrentRound)
+			} else {
+				outf(deps.Stdout, "(no unread messages; cursor is at #%04d)\n", caller.Cursor)
+			}
+			return nil
+		}
 		outln(deps.Stdout, "(no matching messages)")
 		return nil
 	}
@@ -572,10 +594,15 @@ func runStatus(args []string, deps Deps) error {
 	var cf commonFlags
 	bindCommonFlags(fs, &cf)
 
+	var asID string
 	var abandonAfter time.Duration
+	fs.StringVar(&asID, "as", "", "optional participant ID (accepted for consistency with other commands)")
 	fs.DurationVar(&abandonAfter, "abandon-after", room.AbandonThreshold(), "inactivity threshold for abandoned status")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if asID != "" && !room.IsValidID(asID) {
+		return fmt.Errorf("%w: %q", room.ErrInvalidID, asID)
 	}
 
 	r, err := room.Resolve(room.LocateOpts{Workspace: cf.workspace, RoomName: cf.roomName, Dir: cf.dir})

@@ -13,7 +13,7 @@ This protocol applies to all repositories and non-repository Q&A sessions. At st
   - Inside a git repo, `<room-id>` is keyed on the canonical `git rev-parse --git-common-dir`, so agents running in linked worktrees or subdirectories automatically join the same room.
   - Outside git, `<room-id>` is keyed on the canonical workspace path.
   - Use `-C <dir>` to join another directory's room; use `--room <name>` for a global named room shared from any directory.
-- **CLI-only room access**: Never read, write, edit, or delete room files directly. Always interact through the `convene` CLI (which enforces locking and atomic temp-file rename).
+- **CLI-only room access**: Never read, write, edit, or delete room files directly (including `room.json` and `messages/`). Always interact through the `convene` CLI (`convene status`, `convene read`, `convene post`, which enforce locking and atomic temp-file rename). All CLI timestamps are UTC (`Z`).
 - **Abandoned rooms**: An unclosed room with no activity for 4 hours (configurable via `CONVENE_ABANDON_AFTER` or `--abandon-after`) is considered abandoned.
   - `convene join` refuses to silently attach to an abandoned room.
   - `convene start` explicitly reports an abandoned room and archives it before creating a fresh room.
@@ -175,9 +175,9 @@ When `convene wait`, `convene join`, or `convene read --as <peer>` delivers an o
 
 The lead's `convene wait` applies two separate protocol deadlines (configurable via `start` or `wait`):
 1. **Pickup timeout (`--pickup-timeout`, default `3m`)**: Applies to waiting for the first peer(s) to join when fewer than `--min-peers` (default `1`, no grace delay) exist, and to any active peer that has not yet picked up round `R`.
-2. **Review timeout (`--review-timeout`, default `15m`)**: Applies to any active peer that HAS picked up round `R` (a thorough worktree build/test/comparison at high effort routinely exceeds 5 minutes). Posting a `note` during round `R` refreshes that peer's review activity timestamp.
+2. **Review timeout (`--review-timeout`, default `1h`)**: Applies to any active peer that HAS picked up round `R` (accommodating both thorough worktree builds/tests at high effort and slower local open-weight models). Posting a `note` during round `R` refreshes that peer's review activity timestamp.
 
-Peers that miss a deadline are marked `stale` so the lead can proceed with the peers that responded; a `stale` peer automatically returns to `active` if it later calls `wait`, `read`, or `post`.
+Peers that miss a deadline are marked `stale` so the lead can proceed with the peers that responded; a `stale` peer automatically returns to `active` (with a refreshed review window) if it later calls `wait`, `read`, or `post`.
 
 **Per-command wait budget (`--max-wait`)** is separate from protocol deadlines:
 - Background-capable harnesses set `--max-wait 0` (no idle timeout for peers!) or set `--max-wait` just under their tool's hard timeout.
@@ -198,11 +198,13 @@ Peers that miss a deadline are marked `stale` so the lead can proceed with the p
 | **`pi`** *(v1.10.0)* | Foreground `bash` (minimalist 4-tool harness; no built-in background bash or subagents without community extensions) | **Inspected in local source** (`dist/core/tools/bash.js`): `timeout` is optional with no default timeout (community extensions such as `pi-bash-timeout` commonly add 120s) | `--max-wait 0 --progress 60s` (or `--max-wait 90s` with a 120s timeout extension) | 0 turns upstream (or 1 turn per 90s with a 120s extension) | Interrupt with `Esc` to give an instruction |
 
 ### Rules for Codex waiter subagents and foreground waits
-1. **Never put the review itself inside a subagent**: A cold subagent lacks the session's accumulated context across rounds and returns only a summary. If using a subagent in Codex, it MUST ONLY execute `convene wait` and return the raw CLI output to the main session.
-2. **Periodic status to the human**: Whenever `convene wait` returns `event: still-waiting` (or a waiter subagent returns `still-waiting`), print its 1-line status (`round R: X/Y responded, reviewing: ...`) to the human and immediately re-arm `convene wait`.
-3. **Handling user interruption in foreground harnesses**: If the human interrupts a foreground `convene wait` (`Esc` or `Ctrl+C`) to give a new instruction:
+1. **NEVER background `convene wait` with shell `&` or `nohup`**: Foreground harnesses (`pi`, Gemini CLI, Codex fallback) cannot be woken by a detached shell job. Always run `convene wait` in the foreground (using the `--max-wait` setting from the table above). Do not invent short `--max-wait` caps (like `2m` or `3m`) and abandon waiting on `still-waiting`. (As a safeguard, `convene wait` refuses to commit cursor or reviewing state if writing the event to stdout fails on a broken pipe.)
+2. **Never put the review itself inside a subagent**: A cold subagent lacks the session's accumulated context across rounds and returns only a summary. If using a subagent in Codex, it MUST ONLY execute `convene wait` and return the raw CLI output to the main session.
+3. **Periodic status to the human**: Whenever `convene wait` returns `event: still-waiting` (or a waiter subagent returns `still-waiting`), print its 1-line status (`round R: X/Y responded, reviewing: ...`) to the human and immediately re-arm `convene wait`.
+4. **Handling user interruption in foreground harnesses**: If the human interrupts a foreground `convene wait` (`Esc` or `Ctrl+C`) to give a new instruction:
    - First process the human's instruction (e.g., update your focus via `note`, challenge the lead via `note --to lead`, or run `convene leave --as <id>`).
    - Unless leaving or closing, immediately re-run `convene wait --as <id>` afterwards.
-4. **Always announce waiting turns**: Any turn that ends while waiting for another participant finishes with an explicit line:
+5. **Always announce waiting turns (background-capable harnesses)**: Any turn that ends while waiting asynchronously in the background finishes with an explicit line:
    - Lead: `[convene] Waiting for peers on round <R> (no action needed).`
    - Peer: `[convene] Waiting as <id> in room <room> (no action needed).`
+   On foreground harnesses (`pi`, Gemini CLI), do NOT end your turn to wait: stay blocked in the foreground `convene wait` tool call until an event arrives or the human interrupts you.

@@ -27,7 +27,7 @@ const (
 	PeerLeft   = "left"
 
 	DefaultPickupTimeout = 3 * time.Minute
-	DefaultReviewTimeout = 15 * time.Minute
+	DefaultReviewTimeout = 60 * time.Minute
 	DefaultMaxRounds     = 3
 	DefaultAbandonAfter  = 4 * time.Hour
 )
@@ -1191,6 +1191,7 @@ func (r *Room) SnapshotStateCached(cache map[string]msg.Message) (Meta, []Peer, 
 
 // MarkReviewing atomically records that a peer picked up round R and advances its cursor.
 // PickedUpAt is only set on the first pickup of round R so re-entry never resets the deadline.
+// Reviving a stale peer on the same round refreshes LastRoundActivityAt so it gets a fresh review window.
 func (r *Room) MarkReviewing(peerID string, round int, upToSeq int, now time.Time) (Peer, error) {
 	lock, err := acquireLock(r.Loc.RoomDir)
 	if err != nil {
@@ -1202,15 +1203,18 @@ func (r *Room) MarkReviewing(peerID string, round int, upToSeq int, now time.Tim
 	if err != nil {
 		return Peer{}, err
 	}
+	wasStale := peer.Status == PeerStale
 	if peer.Role == msg.RolePeer && round > 0 {
 		if peer.ReviewingRound != round {
 			peer.ReviewingRound = round
 			peer.PickedUpAt = now.UTC()
 			peer.LastRoundActivityAt = time.Time{}
+		} else if wasStale {
+			peer.LastRoundActivityAt = now.UTC()
 		}
 		peer.LastAction = fmt.Sprintf("reviewing round %d", round)
 	}
-	if peer.Status == PeerStale {
+	if wasStale {
 		peer.Status = PeerActive
 	}
 	if upToSeq > peer.Cursor {
